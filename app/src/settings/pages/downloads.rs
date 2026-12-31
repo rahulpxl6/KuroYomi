@@ -172,7 +172,27 @@ impl Settings {
                 .flex_wrap()
                 .items_center()
                 .gap(u(8.))
-                .child(div().w(u(220.)).max_w_full().child(self.cbz_pw_input.clone()))
+                .child(div().w(u(300.)).max_w_full().child(self.cbz_pw_input.clone()))
+                .child({
+                    let cbz_hidden = self.cbz_pw_input.read(cx).secret;
+                    ui::icon_button(
+                        "cbz-pw-eye",
+                        if cbz_hidden { "icons/eye.svg" } else { "icons/eye-off.svg" },
+                        ButtonTone::Secondary,
+                        ui::ControlState::Normal,
+                    )
+                    .size(u(ui::CTRL_H))
+                    .tooltip(move |_, cx| {
+                        cx.new(|_| crate::Tip(if cbz_hidden { "Show password" } else { "Hide password" }.into())).into()
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.cbz_pw_input.update(cx, |i, cx| {
+                            i.set_secret(!i.secret);
+                            cx.notify();
+                        });
+                        cx.notify();
+                    }))
+                })
                 .child(status(
                     "cbz-pw-status",
                     if cbz_pw_set { "Saved" } else { "Off" },
@@ -329,21 +349,25 @@ impl Settings {
 
         let mut cleanup_rows = vec![
             self.tracked_row(schema::ids::DL_ADEL_READ, auto_delete_row),
-            self.tracked_row(schema::ids::DL_ADEL_MANUAL, del_manual_row),
-            self.tracked_row(schema::ids::DL_ADEL_BOOKMARK, auto_delete_keep_row),
-            self.tracked_row(schema::ids::DL_ADEL_REMOVE, auto_del_remove_row),
         ];
-        if let Some(ex) = excluded_cats_row {
-            cleanup_rows.push(self.tracked_row(schema::ids::DL_ADEL_EXCL_CATS, ex));
+        if prefs.auto_delete_read {
+            cleanup_rows.push(self.tracked_row(schema::ids::DL_ADEL_MANUAL, del_manual_row));
+            cleanup_rows.push(self.tracked_row(schema::ids::DL_ADEL_BOOKMARK, auto_delete_keep_row));
+            if let Some(ex) = excluded_cats_row {
+                cleanup_rows.push(self.tracked_row(schema::ids::DL_ADEL_EXCL_CATS, ex));
+            }
         }
+        cleanup_rows.push(self.tracked_row(schema::ids::DL_ADEL_REMOVE, auto_del_remove_row));
         cleanup_rows.push(self.tracked_row(schema::ids::DL_BADGE, badge));
 
+        let mut auto_dl_rows = vec![self.tracked_row(schema::ids::DL_AUTO_NEW, downloads)];
+        if prefs.auto_download {
+            auto_dl_rows.push(self.tracked_row(schema::ids::DL_AUTO_CATS, auto_cats_row));
+        }
+        auto_dl_rows.push(self.tracked_row(schema::ids::DL_AUTO_READING, ahead));
+
         vec![
-            section("Automatic downloads", "", many(vec![
-                self.tracked_row(schema::ids::DL_AUTO_NEW, downloads),
-                self.tracked_row(schema::ids::DL_AUTO_CATS, auto_cats_row),
-                self.tracked_row(schema::ids::DL_AUTO_READING, ahead),
-            ])),
+            section("Automatic downloads", "", many(auto_dl_rows)),
             section("Location & format", "", many(vec![
                 self.tracked_row(schema::ids::DL_FOLDER, location),
                 self.tracked_row(schema::ids::DL_FORMAT, kind),

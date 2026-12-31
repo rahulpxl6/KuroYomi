@@ -552,6 +552,9 @@ impl Reader {
 
     /// Retry on the person's say-so. Gives up on requests in flight when every slot is taken.
     pub(super) fn retry_page(&mut self, i: usize, cx: &mut Context<Self>) {
+        if i >= self.pages.len() {
+            return;
+        }
         self.failed.remove(&i);
         self.fetched.remove(&i);
         if self.inflight.len() >= PARALLEL {

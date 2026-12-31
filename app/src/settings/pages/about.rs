@@ -149,7 +149,10 @@ impl Settings {
                                                                             crate::diag::record(2, "update", &msg);
                                                                             this.update_install_note = msg;
                                                                             cx.notify();
-                                                                            cx.quit();
+                                                                            cx.spawn(async move |_, cx| {
+                                                                                cx.background_executor().timer(std::time::Duration::from_millis(1200)).await;
+                                                                                cx.update(|cx| cx.quit());
+                                                                            }).detach();
                                                                         }
                                                                         Ok(crate::update::InstallOutcome::DownloadedOnly(msg)) => {
                                                                             crate::diag::record(2, "update", &msg);

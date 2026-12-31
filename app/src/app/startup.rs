@@ -500,8 +500,11 @@ impl Root {
             lock_pin,
             lock_err: String::new(),
             lock_busy: false,
+            lock_hello_waiting: false,
+            lock_show_pin_a: false,
             lock_failures: saved_lock_failures,
             lock_retry_at: saved_lock_retry_at,
+            lock_backoff_task: None,
             pending_lock_focus: start_locked,
             stealth_chrome_applied: Some(start_locked && !design::resolved().lock_show_brand),
             legacy_data_notice: LEGACY_FALLBACK_NOTE.get().cloned(),
@@ -518,6 +521,9 @@ impl Root {
             _subs: subs,
         };
         root.sync_lock_timer(cx);
+        if start_locked && saved_lock_retry_at.is_some() {
+            root.start_lock_backoff_ticker(cx);
+        }
         if hello_auto {
             let launch_hwnd = security::window_hwnd(window);
             cx.spawn(async move |this, cx| {
@@ -726,6 +732,7 @@ pub(crate) fn run() {
             gpui::KeyBinding::new(shortcut!("+"), ZoomIn, None),
             gpui::KeyBinding::new(shortcut!("-"), ZoomOut, None),
             gpui::KeyBinding::new(shortcut!("0"), ZoomReset, None),
+            gpui::KeyBinding::new(shortcut!("alt-l"), LockApp, None),
             gpui::KeyBinding::new(shortcut!("q"), Quit, None),
         ]);
         cx.on_action(|_: &Quit, cx| cx.quit());

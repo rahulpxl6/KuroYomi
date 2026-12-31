@@ -178,7 +178,7 @@ impl Reader {
                 Ok(b) => b,
                 Err(e) => {
                     let _ = this.update(cx, |this, cx| {
-                        if this.generation == generation {
+                        if this.generation == generation && this.page == page_ix {
                             this.ocr_loading = false;
                             this.ocr_err = format!("Couldn't read page bytes: {e}");
                             cx.notify();
@@ -200,7 +200,7 @@ impl Reader {
             })
             .await;
             let _ = this.update(cx, |this, cx| {
-                if this.generation != generation {
+                if this.generation != generation || this.page != page_ix {
                     return;
                 }
                 this.ocr_loading = false;

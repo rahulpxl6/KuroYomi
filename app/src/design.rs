@@ -571,7 +571,7 @@ impl DesignOverrides {
         n += usize::from(self.app_lock_stealth != def.app_lock_stealth);
         n += usize::from(self.show_filter_summary != def.show_filter_summary);
         n += usize::from(self.reader_filmstrip_default != def.reader_filmstrip_default);
-        n += usize::from(self.grayscale_text != def.grayscale_text);
+        // `grayscale_text` is Planned (no runtime effect yet); exclude from customized count.
         n
     }
 }
@@ -622,7 +622,6 @@ impl DesignSpec {
             && self.overrides.app_lock_stealth == other.overrides.app_lock_stealth
             && self.overrides.show_filter_summary == other.overrides.show_filter_summary
             && self.overrides.reader_filmstrip_default == other.overrides.reader_filmstrip_default
-            && self.overrides.grayscale_text == other.overrides.grayscale_text
     }
 
     /// Resolves this specification into concrete, conflict-free rendering parameters implementing
@@ -1753,6 +1752,27 @@ pub fn custom_presets_fatal() -> bool {
         .last_fatal
 }
 
+fn friendly_field_name(key: &str) -> &'static str {
+    match key {
+        "schema_version" | "version" => "format version",
+        "preset_id" => "preset name",
+        "edge_style" => "surface edge style",
+        "overrides" => "style adjustments",
+        "radius_scale" => "corner roundness",
+        "hero_cta_shape" => "hero button shape",
+        "badge_shape" => "badge shape",
+        "sidebar_counter_style" => "sidebar counter style",
+        "genre_exclude_strikethrough" => "excluded genre strikethrough",
+        "use_dial_picker" => "dial picker",
+        "density" => "spacing density",
+        "app_lock_stealth" => "privacy lock mode",
+        "show_filter_summary" => "filter summary bar",
+        "reader_filmstrip_default" => "default filmstrip",
+        "grayscale_text" => "grayscale text (planned)",
+        _ => "setting",
+    }
+}
+
 fn parse_enum_field<T: serde::de::DeserializeOwned>(
     obj: &Map<String, Value>,
     key: &str,
@@ -1765,7 +1785,7 @@ fn parse_enum_field<T: serde::de::DeserializeOwned>(
     match serde_json::from_value::<T>(val.clone()) {
         Ok(parsed) => parsed,
         Err(_) => {
-            warnings.push(format!("Unrecognized value for '{key}'; kept default."));
+            warnings.push(format!("Unrecognized value for {}; kept default.", friendly_field_name(key)));
             default
         }
     }
@@ -1783,7 +1803,7 @@ fn parse_bool_field(
     match val.as_bool() {
         Some(b) => b,
         None => {
-            warnings.push(format!("Expected boolean for '{key}'; using default."));
+            warnings.push(format!("Expected true/false for {}; used default.", friendly_field_name(key)));
             default
         }
     }
@@ -1804,17 +1824,17 @@ fn parse_f32_field(
         Some(n) if n.is_finite() => {
             let f = n as f32;
             if !f.is_finite() {
-                warnings.push(format!("Invalid number for '{key}'; using default."));
+                warnings.push(format!("Invalid number for {}; used default.", friendly_field_name(key)));
                 return default;
             }
             let clamped = f.clamp(min, max);
             if (clamped - f).abs() > 1e-4 {
-                warnings.push(format!("Clamped '{key}' from {f} to {clamped}."));
+                warnings.push(format!("Adjusted {} from {f} to {clamped}.", friendly_field_name(key)));
             }
             clamped
         }
         _ => {
-            warnings.push(format!("Invalid number for '{key}'; using default."));
+            warnings.push(format!("Invalid number for {}; used default.", friendly_field_name(key)));
             default
         }
     }
@@ -1831,7 +1851,7 @@ pub fn from_json_lenient(json: &str) -> Result<(DesignSpec, Vec<String>), String
             MAX_IMPORT_JSON_BYTES / 1024
         ));
     }
-    let value: Value = serde_json::from_str(json).map_err(|e| format!("Invalid style code ({e})."))?;
+    let value: Value = serde_json::from_str(json).map_err(|_| "Style code isn't valid JSON. Copy a full KuroYomi style code and try again.".to_string())?;
     let Some(root) = value.as_object() else {
         return Err("Style code must represent a single style object.".to_string());
     };
@@ -1853,7 +1873,7 @@ pub fn from_json_lenient(json: &str) -> Result<(DesignSpec, Vec<String>), String
     for k in root.keys() {
         if !matches!(k.as_str(), "version" | "preset_id" | "edge_style" | "families" | "overrides")
         {
-            warnings.push(format!("Ignored unrecognized field '{k}'."));
+            warnings.push(format!("Ignored unrecognized field ({}).", friendly_field_name(k)));
         }
     }
 
@@ -1865,7 +1885,7 @@ pub fn from_json_lenient(json: &str) -> Result<(DesignSpec, Vec<String>), String
     if let Some(v) = root.get("preset_id") {
         match v.as_str() {
             Some(s) => spec.preset_id = sanitize_preset_id(s),
-            None => warnings.push("Invalid 'preset_id'; using default.".to_string()),
+            None => warnings.push("Invalid preset name; using default.".to_string()),
         }
     }
 
@@ -1893,7 +1913,7 @@ pub fn from_json_lenient(json: &str) -> Result<(DesignSpec, Vec<String>), String
             Some(fams_obj) => {
                 for k in fams_obj.keys() {
                     if !Family::ALL.iter().any(|f| f.key() == k.as_str()) {
-                        warnings.push(format!("Ignored unrecognized style '{k}'."));
+                        warnings.push("Ignored an unrecognized style section.".to_string());
                     }
                 }
                 for &fam in &Family::ALL {
@@ -1942,7 +1962,7 @@ pub fn from_json_lenient(json: &str) -> Result<(DesignSpec, Vec<String>), String
                             | "reader_filmstrip_default"
                             | "grayscale_text"
                     ) {
-                        warnings.push(format!("Ignored unrecognized option '{k}'."));
+                        warnings.push(format!("Ignored unrecognized option ({}).", friendly_field_name(k)));
                     }
                 }
                 let def = DesignOverrides::default();

@@ -32,10 +32,12 @@ impl Root {
             ("Toggle sidebar", cmd("\\")),
             ("Zoom in / out / reset", format!("{} / - / 0", cmd("+"))),
             ("Keyboard shortcuts", cmd("/")),
+            ("Lock app", ui::shortcut_label(&[ui::ShortcutMod::CmdOrCtrl, ui::ShortcutMod::Alt], "L")),
             ("Close overlay / panel / reader", "Esc".into()),
         ];
         let reader_rows: Vec<(&str, String)> = vec![
-            ("Next / previous page", "← / → · Space".into()),
+            ("Next / previous page", "← / → · Space · J / K".into()),
+            ("Reverse page / scroll", "Shift + Space".into()),
             ("Single page step (paged)", "Shift + ← / →".into()),
             ("Scroll (vertical)", "↑ / ↓ · W / S · Space".into()),
             ("First / last page", "Home / End".into()),
@@ -46,7 +48,7 @@ impl Root {
             ("Gap / auto-scroll", "G / A".into()),
             ("Bookmark / open in browser", "M / B".into()),
             ("Zoom in / out / reset", "+ / - / 0".into()),
-            ("Fullscreen / HUD / keys help", "F / F11 · H · ?".into()),
+            ("Fullscreen / HUD / Layout / Keys", "F / F11 · H · L · ?".into()),
         ];
         let render_row = |(label, key): (&'static str, String)| {
             div()

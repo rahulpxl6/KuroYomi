@@ -215,9 +215,9 @@ fn variant_meta(family: Family, variant: Variant) -> (&'static str, &'static str
 
         // 22 App Lock
         (Family::AppLock, Variant::Current) => ("Classic Card", "Centered card with PIN Unlock first, compact dots, and secondary Hello."),
-        (Family::AppLock, Variant::A) => ("Hello Primary", "Centered card highlighting Windows Hello first with PIN fallback."),
-        (Family::AppLock, Variant::B) => ("PIN Pad Focus", "Larger tactile PIN dots with PIN Unlock highlighted first."),
-        (Family::AppLock, Variant::C) => ("Privacy Mode", "Hides KuroYomi branding and library count on the lock screen."),
+        (Family::AppLock, Variant::A) => ("Hello Primary", "Windows Hello prominent first with PIN tucked under Use PIN instead."),
+        (Family::AppLock, Variant::B) => ("PIN Pad Focus", "Larger 12px PIN dots and a compact 3×4 on-screen numeric keypad."),
+        (Family::AppLock, Variant::C) => ("Privacy Mode", "Stealth lock screen — hides branding and counts, PIN primary."),
         (Family::AppLock, Variant::D) => ("Branded + Hello", "Emblem, library count, PIN dots, Hello primary, and optional privacy toggle."),
     }
 }
@@ -260,7 +260,7 @@ fn is_import_query(q: &str) -> bool {
     let ql = q.trim().to_lowercase();
     !ql.is_empty()
         && ql.split_whitespace().any(|t| {
-            matches!(t, "copy" | "paste" | "import" | "export" | "json" | "code" | "share")
+            matches!(t, "copy" | "paste" | "import" | "export" | "json" | "code" | "share" | "clipboard")
         })
 }
 
@@ -336,14 +336,14 @@ fn radius_override_matches_query(q: &str) -> bool {
     if q.is_empty() {
         return true;
     }
-    const BASE: &str = "radius_scale Corner radius scale square tight subtle default soft round badge btn ctrl card custom";
+    const BASE: &str = "radius_scale corner radius roundness corners scale square tight subtle default soft round badge btn button buttons field fields badges ctrl card custom";
     let stops = [0.0f32, 0.5, 0.75, 1.0, 1.25, 1.5];
     let q_low = q.to_lowercase();
     q_low.split_whitespace().all(|tok| {
         if looks_like_scale_token(tok) {
             stops.iter().any(|&s| matches_scale_token(s, tok))
         } else {
-            BASE.to_lowercase().contains(tok)
+            token_matches(BASE, tok)
         }
     })
 }
@@ -2048,6 +2048,7 @@ fn render_family_preview(
             }),
         Family::AppLock => {
             let hello_primary = matches!(variant, Variant::A | Variant::D);
+            let show_brand = variant != Variant::C;
             let dot_sz = if variant == Variant::B { 7. } else { 5. };
             preview_box_rim(
                 div()
@@ -2066,10 +2067,10 @@ fn render_family_preview(
                             .flex()
                             .items_center()
                             .gap(u(5.))
-                            .when(r.lock_show_brand, |d| {
+                            .when(show_brand, |d| {
                                 d.child(div().flex_none().text_size(u(10.)).font_weight(FontWeight::BOLD).text_color(rgb(pal.accent_text)).child("玄"))
                             })
-                            .when(!r.lock_show_brand, |d| {
+                            .when(!show_brand, |d| {
                                 d.child(mini_svg("icons/eye-off.svg", 10., pal.muted))
                             })
                             .when(variant != Variant::A, |d| {
@@ -2081,6 +2082,9 @@ fn render_family_preview(
                                             div().size(u(dot_sz)).rounded(u(r.radii.pill)).bg(rgb(if i < 2 { pal.accent } else { pal.line }))
                                         })),
                                 )
+                            })
+                            .when(variant == Variant::B, |d| {
+                                d.child(mini_pill("1–9", pal.surface, pal.muted, r.radii.badge))
                             }),
                     )
                     .child(if hello_primary {
@@ -2123,6 +2127,8 @@ impl Settings {
 
     fn reset_design_to_default(&mut self, cx: &mut Context<Self>) {
         self.clear_design_preset_rename(cx);
+        self.design_undo_spec = Some((*design::current()).clone());
+        self.design_undo_presets = None;
         self.design_note_tone = DesignNoteTone::Info;
         self.design_note_is_import = false;
         self.design_note = "Reset all styles to KuroYomi Default.".into();
@@ -2142,6 +2148,8 @@ impl Settings {
     fn reset_custom_presets(&mut self, cx: &mut Context<Self>) {
         self.clear_confirms();
         self.clear_design_preset_rename(cx);
+        self.design_undo_presets = Some(self.store.read(cx).prefs().design_presets_json.clone());
+        self.design_undo_spec = None;
         self.design_note_is_import = false;
         if let Err(e) = self.store.update(cx, |s, cx| s.set_design_presets_json(String::new(), cx)) {
             return self.design_preset_error(e, cx);
@@ -2364,11 +2372,14 @@ impl Settings {
             return cx.notify();
         };
         let removed = list.remove(pos);
+        let prev_json = self.store.read(cx).prefs().design_presets_json.clone();
         let json = design::encode_custom_presets(&list);
         if let Err(e) = self.store.update(cx, |s, cx| s.set_design_presets_json(json, cx)) {
             self.clear_confirms();
             return self.design_preset_error(e, cx);
         }
+        self.design_undo_presets = Some(prev_json);
+        self.design_undo_spec = None;
         self.clear_confirms();
         if self.design_preset_rename_id.as_deref() == Some(id) {
             self.design_preset_rename_id = None;
@@ -2408,7 +2419,13 @@ impl Settings {
 
     fn import_design_json_inner(&mut self, raw: &str, clear_draft: bool, cx: &mut Context<Self>) {
         match design::validate_import_json(raw) {
-            Ok((spec, warnings)) => {
+            Ok((spec, mut warnings)) => {
+                if let Ok(val) = serde_json::from_str::<serde_json::Value>(raw)
+                    && let Some(obj) = val.as_object()
+                    && (obj.get("edge_style").is_none() || obj.get("families").is_none() || obj.get("overrides").is_none())
+                {
+                    warnings.push("Omitted sections were reset to KuroYomi defaults.".into());
+                }
                 if clear_draft {
                     self.design_import.update(cx, |i, cx| i.clear(cx));
                 }
@@ -2426,7 +2443,11 @@ impl Settings {
                 };
                 self.apply_design_spec(spec, true, cx);
                 cx.emit(SettingsEvent::Toast {
-                    message: "Style applied.".into(),
+                    message: if warnings.is_empty() {
+                        "Style applied.".into()
+                    } else {
+                        format!("Style applied with {} adjustment{}.", warnings.len(), if warnings.len() == 1 { "" } else { "s" })
+                    },
                     is_error: false,
                 });
             }
@@ -2706,12 +2727,12 @@ impl Settings {
                                 .child(
                                     div()
                                         .flex()
-                                        .flex_wrap()
                                         .items_center()
                                         .justify_between()
                                         .gap(u(6.))
                                         .child(
                                             div()
+                                                .min_w_0()
                                                 .flex()
                                                 .items_center()
                                                 .gap(u(6.))
@@ -2812,6 +2833,14 @@ impl Settings {
                             .items_center()
                             .gap(u(8.))
                             .child(div().flex_1().min_w(u(120.)).max_w_full().child(self.design_preset_rename_input.clone()))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .font_family(fonts::mono())
+                                    .text_size(u(10.5))
+                                    .text_color(rgb(theme::faint()))
+                                    .child(format!("{}/48", self.design_preset_rename_input.read(cx).text.chars().count())),
+                            )
                             .child(
                                 ui::action_button_compact(
                                     SharedString::from(format!("ds-cpreset:ren-save:{}", preset.id)),
@@ -3071,6 +3100,14 @@ impl Settings {
                                 .gap(u(8.))
                                 .child(div().flex_1().min_w(u(140.)).max_w_full().child(self.design_preset_name.clone()))
                                 .child(
+                                    div()
+                                        .flex_none()
+                                        .font_family(fonts::mono())
+                                        .text_size(u(10.5))
+                                        .text_color(rgb(theme::faint()))
+                                        .child(format!("{}/48", self.design_preset_name.read(cx).text.chars().count())),
+                                )
+                                .child(
                                     ui::action_button_compact("ds-preset-save", "Save current", ButtonTone::Primary)
                                         .when(presets_fatal || presets_at_cap || design::last_fatal(), |d| {
                                             d.opacity(0.45).cursor_default()
@@ -3083,6 +3120,31 @@ impl Settings {
                                         })),
                                 ),
                         )
+                        .when(!self.design_note.is_empty() && !self.design_note_is_import && self.design_note_tone == DesignNoteTone::Error, |d| {
+                            d.child(error_line(&self.design_note))
+                        })
+                        .when(self.design_undo_presets.is_some(), |d| {
+                            d.child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(u(8.))
+                                    .child(div().text_size(u(12.)).text_color(rgb(theme::muted())).child("Saved presets updated."))
+                                    .child(
+                                        ui::action_button_compact("ds-undo-presets", "Undo", ButtonTone::Secondary)
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                if let Some(prev) = this.design_undo_presets.take() {
+                                                    if let Err(e) = this.store.update(cx, |s, cx| s.set_design_presets_json(prev, cx)) {
+                                                        return this.design_preset_error(e, cx);
+                                                    }
+                                                    this.design_note_tone = DesignNoteTone::Info;
+                                                    this.design_note = "Restored saved presets.".into();
+                                                    cx.refresh_windows();
+                                                }
+                                            })),
+                                    ),
+                            )
+                        })
                         .when(custom_rows.is_empty(), |d| {
                             d.child(
                                 div()
@@ -3277,9 +3339,44 @@ impl Settings {
             if !visible_families.is_empty() {
                 matched_any = true;
             }
+            let show_all_lazy = self.design_show_all && q.is_empty();
+            let expanded_set = self.design_expanded_families.clone();
             let family_rows: Vec<gpui::Div> = visible_families
                 .into_iter()
-                .map(|family| {
+                .enumerate()
+                .map(|(fi, family)| {
+                    let is_open = !show_all_lazy || fi < 3 || expanded_set.contains(&family);
+                    if !is_open {
+                        let cur_var = spec.families.get(family);
+                        let (v_name, _) = variant_meta(family, cur_var);
+                        return div()
+                            .w_full()
+                            .py(u(10.))
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .justify_between()
+                            .gap(u(8.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(u(8.))
+                                    .child(div().text_size(u(13.5)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(theme::text())).child(family.title()))
+                                    .child(ui::status_pill(format!("Active: {v_name}"), ui::StatusTone::Neutral)),
+                            )
+                            .child(
+                                ui::action_button_compact(
+                                    SharedString::from(format!("ds-fam-exp-{}", family.key())),
+                                    "5 styles · Expand",
+                                    ButtonTone::Secondary,
+                                )
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.design_expanded_families.insert(family);
+                                    cx.notify();
+                                })),
+                            );
+                    }
                     let cur_var = spec.families.get(family);
                     let def_var = family.default_variant();
                     let is_custom = cur_var != def_var;
@@ -3433,7 +3530,36 @@ impl Settings {
                         .flex()
                         .flex_col()
                         .gap(u(10.))
-                        .child(choice_group(group_tabs))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .justify_between()
+                                .gap(u(8.))
+                                .child(choice_group(group_tabs))
+                                .when(self.design_show_all && q.is_empty() && !self.design_expanded_families.is_empty(), |d| {
+                                    d.child(
+                                        ui::action_button_compact("ds-fam-collapse-all", "Collapse all", ButtonTone::Ghost)
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.design_expanded_families.clear();
+                                                cx.notify();
+                                            })),
+                                    )
+                                })
+                                .when(self.design_undo_spec.is_some(), |d| {
+                                    d.child(
+                                        ui::action_button_compact("ds-undo-reset", "Undo reset", ButtonTone::Secondary)
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                if let Some(prev) = this.design_undo_spec.take() {
+                                                    this.design_note_tone = DesignNoteTone::Info;
+                                                    this.design_note = "Restored previous style.".into();
+                                                    this.apply_design_spec(prev, true, cx);
+                                                }
+                                            })),
+                                    )
+                                }),
+                        )
                         .child(many(family_rows)),
                 ),
             ));

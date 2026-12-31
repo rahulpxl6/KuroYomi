@@ -33,28 +33,113 @@ impl Settings {
         let start_on_hidden = prefs.start_on.parse().is_ok_and(cat_hidden);
         let start_on = if start_on_hidden { String::new() } else { prefs.start_on.clone() };
         let fixed = |value: &str, label: &str| (value.to_string(), label.to_string());
-        let start_chips: Vec<_> = std::iter::once(fixed("", "Library"))
+        let start_q = self.start_on_search.read(cx).text.trim().to_lowercase();
+        let all_start_opts: Vec<(String, String)> = std::iter::once(fixed("", "Library"))
             .chain(categories.iter().filter(|c| !cat_hidden(c.id)).map(|c| (c.id.to_string(), c.name.clone())))
             .chain([fixed("updates", "Updates"), fixed("history", "History")])
-            .map(|(value, label)| {
-                let (on, store) = (start_on == value, self.store.clone());
-                let tip: SharedString = label.clone().into();
-                let id = SharedString::from(format!("start-on-{value}"));
-                choice_item(id, label, on)
-                    .tooltip(move |_, cx| cx.new(|_| crate::Tip(tip.clone())).into())
-                    .on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.start_on = value.clone())))
-                    .into_any_element()
-            })
             .collect();
-
+        let cur_start_label = all_start_opts
+            .iter()
+            .find(|(v, _)| *v == start_on)
+            .map(|(_, l)| l.clone())
+            .unwrap_or_else(|| "Library".into());
+        let filtered_start: Vec<(String, String)> = all_start_opts
+            .into_iter()
+            .filter(|(_, l)| start_q.is_empty() || l.to_lowercase().contains(&start_q))
+            .collect();
+        let dd_open = self.start_on_open;
         let startup = div()
             .w_full()
             .py(u(14.))
             .flex()
             .flex_col()
             .gap(u(10.))
-            .child(label(format!("Open {} on", ui::APP_NAME), format!("Where {} starts the next time you open it.", ui::APP_NAME)))
-            .child(choice_group(start_chips))
+            .child(
+                row(
+                    "Open KuroYomi on",
+                    format!("Where {} starts the next time you open it.", ui::APP_NAME),
+                    div().child(
+                        ui::action_button_compact("start-on-dd", "", ButtonTone::Secondary)
+                            .gap(u(6.))
+                            .max_w(u(220.))
+                            .child(div().min_w_0().truncate().child(cur_start_label))
+                            .child(ui::chevron_icon(11., theme::muted(), if dd_open { ui::ChevronDir::Up } else { ui::ChevronDir::Down }))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.start_on_open = !this.start_on_open;
+                                if this.start_on_open {
+                                    this.start_on_search.update(cx, |i, cx| {
+                                        i.clear(cx);
+                                        i.focus(window, cx);
+                                    });
+                                }
+                                cx.notify();
+                            })),
+                    ),
+                ),
+            )
+            .when(dd_open, |d| {
+                let r_dd = crate::design::resolved();
+                d.child(
+                    ui::apply_surface_rim(
+                        div()
+                            .w_full()
+                            .max_w(u(340.))
+                            .p(u(8.))
+                            .rounded(u(r_dd.radii.card))
+                            .bg(rgb(theme::bg())),
+                        &r_dd,
+                        r_dd.radii.card,
+                    )
+                    .flex()
+                    .flex_col()
+                    .gap(u(6.))
+                    .child(self.start_on_search.clone())
+                    .child(
+                        div()
+                            .relative()
+                            .w_full()
+                            .child(
+                                div()
+                                    .id("start-on-list")
+                                    .track_scroll(&self.start_on_scroll)
+                                    .max_h(u(210.))
+                                    .overflow_y_scroll()
+                                    .pr(u(10.))
+                                    .flex()
+                                    .flex_col()
+                                    .gap(u(2.))
+                                    .when(filtered_start.is_empty(), |l| {
+                                        l.child(div().px(u(8.)).py(u(6.)).text_size(u(12.)).text_color(rgb(theme::faint())).child("No matching page or category."))
+                                    })
+                                    .children(filtered_start.into_iter().map(|(value, lbl)| {
+                                        let on = start_on == value;
+                                        let store = self.store.clone();
+                                        div()
+                                            .id(SharedString::from(format!("start-on-opt-{value}")))
+                                            .px(u(10.))
+                                            .py(u(6.))
+                                            .rounded(u(r_dd.radii.ctrl))
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .cursor_pointer()
+                                            .text_size(u(13.))
+                                            .when(on, |r| r.bg(rgb(theme::wash())).text_color(rgb(theme::accent_text())).font_weight(FontWeight::MEDIUM))
+                                            .when(!on, |r| r.text_color(rgb(theme::body())).hover(|s| s.bg(rgb(theme::hover()))))
+                                            .child(div().min_w_0().truncate().child(lbl))
+                                            .when(on, |r| r.child(crate::check(11., theme::accent_text())))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                let v = value.clone();
+                                                store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.start_on = v));
+                                                this.start_on_open = false;
+                                                cx.notify();
+                                            }))
+                                    })),
+                            )
+                            .child(crate::scrollbar("start-on-scroll", self.start_on_scroll.clone())),
+                    ),
+                )
+            })
             .when(start_on_hidden, |d| {
                 d.child(note_line("Your saved startup category is currently hidden — opening on Library instead."))
             });
@@ -294,7 +379,7 @@ impl Settings {
             div()
                 .relative()
                 .w_full()
-                .h(u(ROW_H))
+                .min_h(u(ROW_H))
                 .child(cat_row)
                 .with_animation(
                     SharedString::from(format!("cat-slide-{i}-{moves}")),
@@ -407,7 +492,7 @@ impl Settings {
         );
         let auto_update_row = row(
             "Automatic library refresh",
-            format!("Check sources for new chapters on a schedule while {} is open.", ui::APP_NAME),
+            format!("Check sources on a schedule while {} is open. Startup check is controlled separately below.", ui::APP_NAME),
             choice_group(
                 [(0u32, "Off"), (12, "12h"), (24, "Daily"), (72, "3 days")]
                     .into_iter()

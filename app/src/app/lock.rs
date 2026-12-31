@@ -44,8 +44,11 @@ impl Root {
     pub(super) fn finish_unlock(&mut self, cx: &mut Context<Self>) {
         self.locked = false;
         self.pending_lock_focus = false;
+        self.lock_hello_waiting = false;
+        self.lock_show_pin_a = false;
         self.lock_failures = 0;
         self.lock_retry_at = None;
+        self.lock_backoff_task = None;
         self.store.update(cx, |s, _| s.set_lock_state(0, 0));
         self.lock_err.clear();
         self.last_activity = std::time::Instant::now();
@@ -69,13 +72,20 @@ impl Root {
             if let Some(rem) = until.checked_duration_since(std::time::Instant::now()) {
                 let secs = rem.as_secs().max(1);
                 self.lock_err = format!("Too many wrong attempts. Try again in {secs}s.");
+                self.start_lock_backoff_ticker(cx);
                 return cx.notify();
             }
             self.lock_retry_at = None;
+            self.lock_backoff_task = None;
         }
         let entered = self.lock_pin.read(cx).text.clone();
+        if entered.trim().is_empty() {
+            self.lock_err = "Enter your PIN.".into();
+            return cx.notify();
+        }
         let expected = self.store.read(cx).prefs().privacy_pin_hash.clone();
         self.lock_busy = true;
+        self.lock_hello_waiting = false;
         self.lock_err = "Verifying…".into();
         cx.notify();
         cx.spawn(async move |this, cx| {
@@ -103,6 +113,7 @@ impl Root {
                     let retry_at_ms = if wait > 0 {
                         this.lock_retry_at = Some(std::time::Instant::now() + std::time::Duration::from_secs(wait));
                         this.lock_err = format!("Incorrect PIN. Try again in {wait}s.");
+                        this.start_lock_backoff_ticker(cx);
                         store::now_ms().saturating_add((wait * 1000) as i64)
                     } else {
                         this.lock_retry_at = None;
@@ -118,11 +129,44 @@ impl Root {
         .detach();
     }
 
+    pub(super) fn start_lock_backoff_ticker(&mut self, cx: &mut Context<Self>) {
+        self.lock_backoff_task = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(std::time::Duration::from_secs(1)).await;
+                let keep = this
+                    .update(cx, |this, cx| {
+                        if !this.locked {
+                            this.lock_backoff_task = None;
+                            return false;
+                        }
+                        if let Some(until) = this.lock_retry_at {
+                            if let Some(rem) = until.checked_duration_since(std::time::Instant::now()) {
+                                let secs = rem.as_secs().max(1);
+                                this.lock_err = format!("Too many wrong attempts. Try again in {secs}s.");
+                                cx.notify();
+                                return true;
+                            }
+                            this.lock_retry_at = None;
+                            this.lock_err.clear();
+                            cx.notify();
+                        }
+                        this.lock_backoff_task = None;
+                        false
+                    })
+                    .unwrap_or(false);
+                if !keep {
+                    break;
+                }
+            }
+        }));
+    }
+
     pub(super) fn unlock_with_hello(&mut self, hwnd: Option<isize>, cx: &mut Context<Self>) {
-        if self.lock_busy {
+        if !self.locked || self.lock_busy {
             return;
         }
         self.lock_busy = true;
+        self.lock_hello_waiting = true;
         self.lock_err = "Waiting for Windows Hello…".into();
         cx.notify();
         cx.spawn(async move |this, cx| {
@@ -132,6 +176,7 @@ impl Root {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.lock_busy = false;
+                this.lock_hello_waiting = false;
                 if !this.locked {
                     return;
                 }
@@ -147,7 +192,7 @@ impl Root {
     }
 
 
-    pub(super) fn lock_if_configured(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn lock_if_configured(&mut self, cx: &mut Context<Self>) {
         let p = self.store.read(cx).prefs();
         if can_lock_app(&p.privacy_pin_hash, p.app_lock_hello) {
             self.enter_lock(cx);
@@ -179,11 +224,13 @@ impl Root {
             (p.app_lock_hello, !p.privacy_pin_hash.is_empty(), count)
         };
         let pin_hidden = self.lock_pin.read(cx).secret;
-        let pin_len = self.lock_pin.read(cx).text.chars().count();
+        let pin_len = self.lock_pin.read(cx).text.chars().filter(|c| !c.is_whitespace()).count();
         let dot_slots = pin_len.clamp(4, 10);
         let pin_focus_variant = variant == design::Variant::B;
-        let hello_primary = hello_on && (!has_pin || !matches!(variant, design::Variant::Current | design::Variant::B));
-        let show_dots = has_pin && pin_hidden && variant != design::Variant::A;
+        let backing_off = self.lock_retry_at.is_some_and(|u| u > std::time::Instant::now());
+        // `#22 A/D` highlight Hello; `Current`, `#22 B`, and `#22 C` highlight PIN (matching Studio preview).
+        let hello_primary = hello_on && (!has_pin || matches!(variant, design::Variant::A | design::Variant::D));
+        let show_dots = has_pin && pin_hidden && (variant != design::Variant::A || self.lock_show_pin_a);
         let dot_size = if pin_focus_variant { 12. } else { 9. };
         let dot_gap = if pin_focus_variant { 10. } else { 8. };
         let subtitle = if stealth {
@@ -234,7 +281,7 @@ impl Root {
         let hello_btn = hello_on.then(|| {
             ui::action_button(
                 "lock-hello",
-                if self.lock_busy {
+                if self.lock_hello_waiting {
                     "Waiting for Windows Hello…"
                 } else if has_pin && !hello_primary {
                     "Use Windows Hello"
@@ -245,6 +292,7 @@ impl Root {
             )
             .w_full()
             .h(u(38.))
+            .when(self.lock_busy, |b| b.opacity(0.6))
             .on_click(cx.listener(|this, _, window, cx| {
                 let hwnd = security::window_hwnd(window);
                 this.unlock_with_hello(hwnd, cx);
@@ -258,7 +306,100 @@ impl Root {
             )
             .w_full()
             .h(u(38.))
+            .when(self.lock_busy || backing_off, |b| b.opacity(0.55))
             .on_click(cx.listener(|this, _, _, cx| this.unlock_with_pin(cx)))
+        });
+        let pad_locked = self.lock_busy || backing_off;
+        let keypad_3x4 = (pin_focus_variant && has_pin).then(|| {
+            type KeyAct = Box<dyn Fn(&mut Root, &mut Window, &mut Context<Root>)>;
+            let key_btn = |id: SharedString, lbl: &'static str, on_act: KeyAct| {
+                ui::action_button_compact(id, lbl, ui::ButtonTone::Secondary)
+                    .flex_1()
+                    .h(u(38.))
+                    .justify_center()
+                    .font_family(fonts::mono())
+                    .text_size(u(14.))
+                    .when(pad_locked, |b| b.opacity(0.5))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if this.lock_busy || this.lock_retry_at.is_some_and(|u| u > std::time::Instant::now()) {
+                            return;
+                        }
+                        on_act(this, window, cx);
+                    }))
+            };
+            let digit_row = |ds: [&'static str; 3]| {
+                div().w_full().flex().gap(u(6.)).children(ds.into_iter().map(|dig| {
+                    key_btn(
+                        SharedString::from(format!("lock-pad-{dig}")),
+                        dig,
+                        Box::new(move |this, _, cx| {
+                            this.lock_pin.update(cx, |i, cx| {
+                                if i.text.chars().filter(|c| !c.is_whitespace()).count() < 10 {
+                                    i.set_text(format!("{}{dig}", i.text), cx);
+                                }
+                            });
+                            cx.notify();
+                        }),
+                    )
+                }))
+            };
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(u(6.))
+                .child(digit_row(["1", "2", "3"]))
+                .child(digit_row(["4", "5", "6"]))
+                .child(digit_row(["7", "8", "9"]))
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .gap(u(6.))
+                        .child(if hello_on {
+                            key_btn(
+                                "lock-pad-hello".into(),
+                                "Hello",
+                                Box::new(|this, window, cx| {
+                                    let hwnd = security::window_hwnd(window);
+                                    this.unlock_with_hello(hwnd, cx);
+                                }),
+                            )
+                        } else {
+                            key_btn(
+                                "lock-pad-clear".into(),
+                                "Clear",
+                                Box::new(|this, _, cx| {
+                                    this.lock_pin.update(cx, |i, cx| i.clear(cx));
+                                    cx.notify();
+                                }),
+                            )
+                        })
+                        .child(key_btn(
+                            "lock-pad-0".into(),
+                            "0",
+                            Box::new(|this, _, cx| {
+                                this.lock_pin.update(cx, |i, cx| {
+                                    if i.text.chars().count() < 10 {
+                                        i.set_text(format!("{}0", i.text), cx);
+                                    }
+                                });
+                                cx.notify();
+                            }),
+                        ))
+                        .child(key_btn(
+                            "lock-pad-bk".into(),
+                            "⌫",
+                            Box::new(|this, _, cx| {
+                                this.lock_pin.update(cx, |i, cx| {
+                                    let mut s = i.text.clone();
+                                    s.pop();
+                                    i.set_text(s, cx);
+                                });
+                                cx.notify();
+                            }),
+                        )),
+                )
         });
         let or_divider = (hello_on && has_pin).then(|| {
             div()
@@ -372,10 +513,23 @@ impl Root {
                                     .child(div().flex_1().min_w_0().text_center().child(self.lock_err.clone())),
                             )
                         })
-                        // Actions: Hello Primary first in `#22 A/D`, PIN first in `Current/B`.
+                        // Actions: Hello Primary first in `#22 A/D`, PIN (+ 3×4 keypad in `B`) first in `Current/B/C`.
                         .child({
                             let actions = div().w_full().flex().flex_col().gap(u(10.));
-                            if hello_primary {
+                            if variant == design::Variant::A && hello_primary && has_pin && !self.lock_show_pin_a {
+                                actions
+                                    .children(hello_btn)
+                                    .child(
+                                        ui::action_button_compact("lock-use-pin-a", "Use PIN instead", ui::ButtonTone::Ghost)
+                                            .w_full()
+                                            .justify_center()
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.lock_show_pin_a = true;
+                                                this.lock_pin.update(cx, |i, cx| i.focus(window, cx));
+                                                cx.notify();
+                                            })),
+                                    )
+                            } else if hello_primary {
                                 actions
                                     .children(hello_btn)
                                     .children(or_divider)
@@ -384,6 +538,7 @@ impl Root {
                             } else {
                                 actions
                                     .children(pin_row)
+                                    .children(keypad_3x4)
                                     .children(pin_btn)
                                     .children(or_divider)
                                     .children(hello_btn)

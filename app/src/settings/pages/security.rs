@@ -181,7 +181,9 @@ impl Settings {
                         let next = !this.store.read(cx).prefs().app_lock_hello;
                         this.request_security_action(PendingSecurityAction::SetAppLockHello(next), cx);
                     })))
-                    .child(ui::action_button_compact("hello-test-btn", "Test Windows Hello", ButtonTone::Secondary).on_click(cx.listener(|this, _, window, cx| {
+                    .child(ui::action_button_compact("hello-test-btn", if self.hello_test_task.is_some() { "Checking…" } else { "Test Windows Hello" }, ButtonTone::Secondary)
+                        .when(self.reauth_busy || self.hello_test_task.is_some(), |b| b.opacity(0.55))
+                        .on_click(cx.listener(|this, _, window, cx| {
                         if this.reauth_busy || this.hello_test_task.is_some() {
                             return;
                         }

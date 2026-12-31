@@ -358,11 +358,20 @@ pub(super) fn tap_zone_rects(mode: Mode, preset: &str, invert: bool, smaller: bo
         (Mode::Paged, "kindle") => {
             let side = if smaller { 0.16 } else { 0.25 };
             let top_h = if smaller { 0.42 } else { 0.25 };
-            vec![
-                TapZone { x: 0., y: 0., w: side, h: 1., action: flip(TapAction::Prev) },
-                TapZone { x: side, y: 0., w: 1. - side, h: top_h, action: TapAction::Menu },
-                TapZone { x: side, y: top_h, w: 1. - side, h: 1. - top_h, action: flip(TapAction::Next) },
-            ]
+            let mirror = invert ^ rtl;
+            if mirror {
+                vec![
+                    TapZone { x: 1. - side, y: 0., w: side, h: 1., action: TapAction::Prev },
+                    TapZone { x: 0., y: 0., w: 1. - side, h: top_h, action: TapAction::Menu },
+                    TapZone { x: 0., y: top_h, w: 1. - side, h: 1. - top_h, action: TapAction::Next },
+                ]
+            } else {
+                vec![
+                    TapZone { x: 0., y: 0., w: side, h: 1., action: TapAction::Prev },
+                    TapZone { x: side, y: 0., w: 1. - side, h: top_h, action: TapAction::Menu },
+                    TapZone { x: side, y: top_h, w: 1. - side, h: 1. - top_h, action: TapAction::Next },
+                ]
+            }
         }
         (Mode::Paged, _) => {
             let edge = if smaller { 0.20 } else { 1. / 3. };
@@ -382,6 +391,20 @@ fn detects_webtoons_from_source_tags() {
     assert!(is_webtoon(&json!({"genre":["Webtoon"]})));
     assert!(is_webtoon(&json!({"genre":"Martial Arts, Manhua"})));
     assert!(!is_webtoon(&json!({"genre":"Adventure"})));
+}
+
+#[test]
+fn kindle_tap_zones_mirror_geometry_in_rtl() {
+    let ltr = tap_zone_rects(Mode::Paged, "kindle", false, false, false);
+    assert_eq!(ltr[0].x, 0.);
+    assert_eq!(ltr[0].action, TapAction::Prev);
+    assert_eq!(ltr[2].action, TapAction::Next);
+
+    let rtl = tap_zone_rects(Mode::Paged, "kindle", false, false, true);
+    assert!((rtl[0].x - 0.75).abs() < 1e-4, "RTL Prev strip moves to right edge");
+    assert_eq!(rtl[0].action, TapAction::Prev);
+    assert_eq!(rtl[2].x, 0., "RTL Next 75% moves to left");
+    assert_eq!(rtl[2].action, TapAction::Next);
 }
 
 pub(super) fn start_page(series: Option<&crate::store::Series>, url: &str, start: usize) -> usize {

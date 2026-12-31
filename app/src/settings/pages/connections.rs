@@ -99,7 +99,9 @@ impl Settings {
                                 let key = this.sync_key.read(cx).text.trim().to_owned();
                                 if !host.is_empty() && !key.is_empty() {
                                     this.store.update(cx, |s, cx| {
-                                        let _ = s.ensure_sync_device_id(cx);
+                                        if s.ensure_sync_device_id(cx).is_empty() {
+                                            this.qr_note = "Couldn't initialize a device ID.".into();
+                                        }
                                     });
                                 }
                             } else {
@@ -131,7 +133,7 @@ impl Settings {
                         let copy_uri = uri.clone();
                         let qr_view = match crate::qr::encode(&uri) {
                             Ok(mat) => {
-                                let cell = 4.0f32;
+                                let cell = f32::from(u(4.0));
                                 let quiet = 4.0 * cell;
                                 let side = mat.size as f32 * cell;
                                 let rows = (0..mat.size).map(|y| {
@@ -167,6 +169,7 @@ impl Settings {
                                     .flex_col()
                                     .gap(u(8.))
                                     .child(div().text_size(u(13.)).font_weight(FontWeight::MEDIUM).child("Pair another device"))
+                                    .child(div().text_size(u(12.)).text_color(rgb(theme::warning())).child("Warning: QR codes and copied payloads contain your API key in plaintext. Share only with your own device."))
                                     .child(div().text_size(u(12.)).text_color(rgb(theme::muted())).child("Scan this syncyomi:// QR code or copy the pairing payload into your other device."))
                                     .child(
                                         div()
@@ -212,13 +215,39 @@ impl Settings {
                                 .flex_wrap()
                                 .items_center()
                                 .gap(u(8.))
-                                .child(div().flex_1().min_w(u(220.)).child(self.qr_import_input.clone()))
+                                .child(div().flex_1().min_w(u(200.)).max_w_full().child(self.qr_import_input.clone()))
+                                .child({
+                                    let qr_hidden = self.qr_import_input.read(cx).secret;
+                                    ui::icon_button(
+                                        "qr-import-eye",
+                                        if qr_hidden { "icons/eye.svg" } else { "icons/eye-off.svg" },
+                                        ButtonTone::Secondary,
+                                        ui::ControlState::Normal,
+                                    )
+                                    .size(u(ui::CTRL_H))
+                                    .tooltip(move |_, cx| {
+                                        cx.new(|_| crate::Tip(if qr_hidden { "Show pairing payload" } else { "Hide pairing payload" }.into())).into()
+                                    })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.qr_import_input.update(cx, |i, cx| {
+                                            i.set_secret(!i.secret);
+                                            cx.notify();
+                                        });
+                                        cx.notify();
+                                    }))
+                                })
                                 .child(
                                     ui::action_button_compact("sync-qr-import", "Import pairing", ButtonTone::Secondary)
                                         .on_click(cx.listener(|this, _, _, cx| this.import_sync_pairing(cx))),
                                 ),
                         )
-                        .when(!self.qr_note.is_empty(), |d| d.child(note_line(&self.qr_note))),
+                        .when(!self.qr_note.is_empty(), |d| {
+                            d.child(match classify_note_tone(&self.qr_note) {
+                                NoteTone::Error => error_line(&self.qr_note),
+                                NoteTone::Warn => warn_line(&self.qr_note),
+                                NoteTone::Info => note_line(&self.qr_note),
+                            })
+                        }),
                 )
             })
             .when(insecure_http_url(&self.sync_host.read(cx).text), |d| {

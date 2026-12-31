@@ -33,7 +33,7 @@ pub(super) fn anchor_icon(anchor: &str) -> Option<&'static str> {
         ids::APP_COVER_BACKDROP => Some("icons/panorama.svg"),
         ids::APP_SIDEBAR_ITEMS => Some("icons/sidebar.svg"),
         ids::APP_REL_TS => Some("icons/refresh.svg"),
-        ids::APP_DATE_FMT | ids::APP_TIME_FMT => Some("icons/rows.svg"),
+        ids::APP_DATE_FMT | ids::APP_TIME_FMT | ids::APP_FONTS => Some("icons/rows.svg"),
 
         // Library
         ids::LIB_START_ON => Some("icons/play.svg"),
@@ -93,8 +93,8 @@ pub(super) fn anchor_icon(anchor: &str) -> Option<&'static str> {
         ids::DL_FOLDER => Some("icons/icon-folder.svg"),
         ids::DL_FORMAT => Some("icons/archive.svg"),
         ids::DL_CBZ_PW => Some("icons/eye-off.svg"),
-        ids::DL_CONC_CH => Some("icons/rows.svg"),
-        ids::DL_CONC_PG => Some("icons/grid.svg"),
+        ids::DL_CONC_CH | ids::DL_CONC_SRC => Some("icons/rows.svg"),
+        ids::DL_CONC_PG | ids::DL_PAGE_DELAY => Some("icons/grid.svg"),
         ids::DL_SKIP_QUEUE => Some("icons/refresh.svg"),
         ids::DL_GROUP_SOURCE | ids::DL_ADEL_BOOKMARK => Some("icons/bookmark.svg"),
         ids::DL_ADEL_READ | ids::DL_ADEL_MANUAL => Some("icons/check.svg"),
@@ -128,7 +128,9 @@ pub(super) fn anchor_icon(anchor: &str) -> Option<&'static str> {
         ids::DATA_EXPORT_LIST => Some("icons/copy.svg"),
 
         // Security & privacy
-        ids::SEC_LOCK | ids::SEC_INCOGNITO | ids::SEC_REDACT_LOGS => Some("icons/eye-off.svg"),
+        ids::SEC_LOCK => Some("icons/pin.svg"),
+        ids::SEC_INCOGNITO => Some("icons/eye-off.svg"),
+        ids::SEC_REDACT_LOGS => Some("icons/warning.svg"),
         ids::SEC_CBZ_ENC => Some("icons/archive.svg"),
         ids::SEC_COOKIES => Some("icons/close.svg"),
 
@@ -230,8 +232,8 @@ pub(super) fn tracked_row(
             d.child(
                 div()
                     .absolute()
-                    .left(u(-10.))
-                    .right(u(-10.))
+                    .left(u(-6.))
+                    .right(u(-6.))
                     .top(u(2.))
                     .bottom(u(2.))
                     .rounded(u(outline_r))
@@ -252,7 +254,7 @@ pub(super) fn tracked_row(
                 d.child(
                     div()
                         .absolute()
-                        .left(u(-12.))
+                        .left(u(-8.))
                         .top(u(8.))
                         .bottom(u(8.))
                         .w(u(2.))

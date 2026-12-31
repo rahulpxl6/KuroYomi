@@ -363,8 +363,8 @@ impl Settings {
 
             let lib_note = usage
                 .as_ref()
-                .map(|u| format!("Main library database · {} · read-only here for safety", storage::format_db_note(u.library_db)))
-                .unwrap_or_else(|| "Main library database · read-only here for safety".into());
+                .map(|u| format!("Primary library DB · {} · read-only", storage::format_db_note(u.library_db)))
+                .unwrap_or_else(|| "Primary library DB · read-only".into());
             let cache_note = usage
                 .as_ref()
                 .map(|u| format!("Rebuildable download and image indexes · {}", storage::format_db_note(u.cache_db)))
@@ -395,10 +395,15 @@ impl Settings {
                                 "Calculating sizes across all 7 buckets…".into()
                             },
                         ))
-                        .child(ui::action_button_compact("disk-refresh", if self.storage_clear_task.is_some() || self.clearing_cookies { "Busy…" } else if self.disk_loading { "Scanning…" } else { "Refresh" }, ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
-                            let d = crate::downloads::dir().map(|p| p.display().to_string()).unwrap_or_default();
-                            this.refresh_disk_usage(d, cx);
-                        }))),
+                        .child(ui::action_button_compact("disk-refresh", if self.storage_clear_task.is_some() || self.clearing_cookies { "Busy…" } else if self.disk_loading { "Scanning…" } else { "Refresh" }, ButtonTone::Secondary)
+                            .when(self.storage_clear_task.is_some() || self.clearing_cookies || self.disk_loading, |b| b.opacity(0.55))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if this.storage_clear_task.is_some() || this.clearing_cookies || this.disk_loading {
+                                    return;
+                                }
+                                let d = crate::downloads::dir().map(|p| p.display().to_string()).unwrap_or_default();
+                                this.refresh_disk_usage(d, cx);
+                            }))),
                 )
                 .child(bar)
                 .child(
@@ -415,7 +420,7 @@ impl Settings {
                             let wv = data_dir.join("webview");
                             let eb = data_dir.join("EBWebView");
                             let (wv_label, wv_dir) = if wv.exists() && eb.exists() {
-                                ("webview/ + EBWebView/", Some(wv))
+                                ("webview/ (and EBWebView/)", Some(wv))
                             } else if wv.exists() {
                                 ("webview/", Some(wv))
                             } else if eb.exists() {
@@ -431,52 +436,30 @@ impl Settings {
         };
         let storage = row(
             "Cover cache",
-            format!("Covers are kept for a week to avoid re-fetching. Clear to refresh artwork.{}", size_note(usage.as_ref().map(|u| u.covers_bytes))),
+            format!("Covers are kept for a week to avoid re-fetching. Manage or clear in Storage diagnostics above.{}", size_note(usage.as_ref().map(|u| u.covers_bytes))),
             div()
-                .flex()
-                .gap(u(6.))
-                .child(
-                    ui::action_button_compact("covers-open", "Open", ButtonTone::Secondary)
-                        .tooltip(|_, cx| cx.new(|_| crate::Tip("Open cover cache folder".into())).into())
-                        .on_click(|_, _, _| {
-                            if let Some(d) = crate::covers::cache_dir() {
-                                crate::open_folder(d);
-                            }
-                        }),
-                )
-                .child(ui::action_button_compact("covers-clear", if self.covers_cleared { "Cleared" } else { "Clear" }, ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| this.clear_covers(Some("Cleared cached covers."), cx)))),
+                .flex_none()
+                .font_family(fonts::mono())
+                .text_size(u(11.5))
+                .text_color(rgb(theme::faint()))
+                .child("Managed above"),
         );
         let cap = self.store.read(cx).page_cache_mb();
         let pages = row(
             "Page cache",
-            format!("Read pages stay on disk up to the limit.{}", size_note(usage.as_ref().map(|u| u.pages_bytes))),
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(u(6.))
-                .child(choice_group(
-                    crate::page_cache::CAPS_MB
-                        .into_iter()
-                        .map(|mb| {
-                            let lbl = if mb >= 1024 { format!("{} GB", mb / 1024) } else { format!("{mb} MB") };
-                            let store = self.store.clone();
-                            choice_item(("page-cap", mb as usize), lbl, mb == cap)
-                                .on_click(move |_, _, cx| store.update(cx, |s, cx| s.set_page_cache_mb(mb, cx)))
-                                .into_any_element()
-                        })
-                        .collect(),
-                ))
-                .child(
-                    ui::action_button_compact("pages-open", "Open", ButtonTone::Secondary)
-                        .tooltip(|_, cx| cx.new(|_| crate::Tip("Open page cache folder".into())).into())
-                        .on_click(|_, _, _| {
-                            if let Some(d) = crate::page_cache::dir() {
-                                crate::open_folder(d);
-                            }
-                        }),
-                )
-                .child(ui::action_button_compact("pages-clear", if self.pages_cleared { "Cleared" } else { "Clear" }, ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| this.clear_pages(Some("Cleared cached reader pages."), cx)))),
+            format!("Read pages stay on disk up to the limit. Open or clear in Storage diagnostics above.{}", size_note(usage.as_ref().map(|u| u.pages_bytes))),
+            choice_group(
+                crate::page_cache::CAPS_MB
+                    .into_iter()
+                    .map(|mb| {
+                        let lbl = if mb >= 1024 { format!("{} GB", mb / 1024) } else { format!("{mb} MB") };
+                        let store = self.store.clone();
+                        choice_item(("page-cap", mb as usize), lbl, mb == cap)
+                            .on_click(move |_, _, cx| store.update(cx, |s, cx| s.set_page_cache_mb(mb, cx)))
+                            .into_any_element()
+                    })
+                    .collect(),
+            ),
         );
 
         let backup = div()
@@ -607,7 +590,27 @@ impl Settings {
                     .gap(u(8.))
                     .child(div().w(u(300.)).max_w_full().child(self.webdav_url.clone()))
                     .child(div().w(u(175.)).max_w_full().child(self.webdav_user.clone()))
-                    .child(div().w(u(175.)).max_w_full().child(self.webdav_pass.clone())),
+                    .child(div().w(u(175.)).max_w_full().child(self.webdav_pass.clone()))
+                    .child({
+                        let wd_hidden = self.webdav_pass.read(cx).secret;
+                        ui::icon_button(
+                            "wd-pass-eye",
+                            if wd_hidden { "icons/eye.svg" } else { "icons/eye-off.svg" },
+                            ButtonTone::Secondary,
+                            ui::ControlState::Normal,
+                        )
+                        .size(u(ui::CTRL_H))
+                        .tooltip(move |_, cx| {
+                            cx.new(|_| crate::Tip(if wd_hidden { "Show password" } else { "Hide password" }.into())).into()
+                        })
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.webdav_pass.update(cx, |i, cx| {
+                                i.set_secret(!i.secret);
+                                cx.notify();
+                            });
+                            cx.notify();
+                        }))
+                    }),
             )
             .when(insecure_http_url(&self.webdav_url.read(cx).text), |d| {
                 d.child(self.insecure_http_banner(
@@ -806,7 +809,27 @@ impl Settings {
                     .flex_wrap()
                     .items_center()
                     .gap(u(8.))
-                    .child(div().flex_1().min_w(u(260.)).child(self.gdrive_token_input.clone()))
+                    .child(div().flex_1().min_w(u(240.)).max_w_full().child(self.gdrive_token_input.clone()))
+                    .child({
+                        let gd_hidden = self.gdrive_token_input.read(cx).secret;
+                        ui::icon_button(
+                            "gd-tok-eye",
+                            if gd_hidden { "icons/eye.svg" } else { "icons/eye-off.svg" },
+                            ButtonTone::Secondary,
+                            ui::ControlState::Normal,
+                        )
+                        .size(u(ui::CTRL_H))
+                        .tooltip(move |_, cx| {
+                            cx.new(|_| crate::Tip(if gd_hidden { "Show token" } else { "Hide token" }.into())).into()
+                        })
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.gdrive_token_input.update(cx, |i, cx| {
+                                i.set_secret(!i.secret);
+                                cx.notify();
+                            });
+                            cx.notify();
+                        }))
+                    })
                     .child(ui::action_button_compact("gd-oauth-help", "Get token", ButtonTone::Secondary).on_click(|_, _, cx| cx.open_url(crate::gdrive::OAUTH_HELP_URL)))
                     .child(ui::action_button_compact("gd-upload", if self.gdrive_task.is_some() { "Busy…" } else { "Upload" }, ButtonTone::Primary).on_click(cx.listener(|this, _, _, cx| {
                         if this.gdrive_task.is_some() || this.webdav_task.is_some() || this.restore_undo_task.is_some() {

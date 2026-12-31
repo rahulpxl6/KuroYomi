@@ -144,7 +144,7 @@ impl Settings {
                                         .text_color(rgb(t.text))
                                         .child(t.name),
                                 )
-                                .when(on, |d| d.child(crate::check(12., t.accent))),
+                                .when(on, |d| d.child(crate::check(12., theme::accent()))),
                         )
                 }))
                 .children((0..pad).map(|_| div().flex_1().min_w_0()))
@@ -269,21 +269,30 @@ impl Settings {
             .when_some(theme::custom_themes_error(), |d, msg| d.child(warn_line(&msg)));
 
         let pure_black_on = prefs.pure_black;
-        let pure_black_row = row(
-            "Pure black dark mode",
-            "Use true black (#000000) backgrounds with any dark theme while keeping its accent and text colors.",
-            div().child(ui::toggle_switch("pure-black-sw", pure_black_on, None).on_click(cx.listener(move |this, _, _, cx| {
-                let next = !pure_black_on;
-                let (t, a) = this.store.update(cx, |s, cx| {
-                    s.edit_prefs(cx, |p| p.pure_black = next);
-                    (s.prefs().theme.clone(), s.prefs().accent.clone())
-                });
-                theme::set_pure_black(next);
-                theme::apply(&t, &a);
-                cx.emit(SettingsEvent::ApplyAppIcon);
-                cx.refresh_windows();
-            }))),
-        );
+        let is_light = theme::is_light();
+        let pure_black_row = div()
+            .when(is_light, |d| d.opacity(0.55))
+            .child(row(
+                "Pure black dark mode",
+                if is_light {
+                    "Applies to dark themes — your saved setting stays preserved when switching back to dark."
+                } else {
+                    "Use true black (#000000) backgrounds with any dark theme while keeping its accent and text colors."
+                },
+                div().child(ui::toggle_switch("pure-black-sw", pure_black_on, None).when(!is_light, |d| {
+                    d.on_click(cx.listener(move |this, _, _, cx| {
+                        let next = !pure_black_on;
+                        let (t, a) = this.store.update(cx, |s, cx| {
+                            s.edit_prefs(cx, |p| p.pure_black = next);
+                            (s.prefs().theme.clone(), s.prefs().accent.clone())
+                        });
+                        theme::set_pure_black(next);
+                        theme::apply(&t, &a);
+                        cx.emit(SettingsEvent::ApplyAppIcon);
+                        cx.refresh_windows();
+                    }))
+                })),
+            ));
 
         let accent_rows = theme::ACCENTS.chunks(4).map(|chunk| {
             div().flex().flex_wrap().gap(u(8.)).children(chunk.iter().map(|&(id, name, color)| {
@@ -300,6 +309,9 @@ impl Settings {
                 .gap(u(7.))
                 .child(div().size(u(10.)).rounded(u(r_design.radii.pill)).bg(rgb(swatch)))
                 .child(name)
+                .when(on, |d| {
+                    d.child(gpui::svg().path("icons/check.svg").flex_none().size(u(11.)).text_color(rgb(theme::accent_text())))
+                })
                 .on_click(cx.listener(move |this, _, _, cx| this.apply_theme(&cur_theme, id, cx)))
             }))
         });
@@ -732,6 +744,8 @@ impl Settings {
                     )
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
                             .flex()
                             .flex_col()
                             .gap(u(5.))
@@ -766,6 +780,7 @@ impl Settings {
                                 div()
                                     .pt(u(2.))
                                     .flex()
+                                    .flex_wrap()
                                     .items_center()
                                     .gap(u(10.))
                                     .child(
@@ -914,13 +929,18 @@ impl Settings {
                     icon_accent,
                 );
                 let preview_el = if pstyle == crate::app_icon::IconStyle::GlyphOnly {
+                    let glyph_bg = if resolved_mode == crate::app_icon::IconMode::Light {
+                        0xF4F2F7
+                    } else {
+                        0x141219
+                    };
                     div()
                         .size(u(76.))
                         .rounded(u(r_design.radii.card))
                         .when(r_design.edge_style != design::EdgeStyle::SolidFill, |d| {
                             d.border_1().border_color(ui::control_border_color(&r_design))
                         })
-                        .bg(rgb(theme::surface()))
+                        .bg(rgb(glyph_bg))
                         .flex()
                         .items_center()
                         .justify_center()
@@ -1051,7 +1071,29 @@ impl Settings {
                         cx.emit(SettingsEvent::ApplyAppIcon);
                         cx.refresh_windows();
                     }))
-                    .child(gpui::img(preview).size(u(52.)).flex_none())
+                    .child(
+                        div()
+                            .relative()
+                            .when(icon_style == crate::app_icon::IconStyle::GlyphOnly, |d| {
+                                d.size(u(56.)).rounded(u(r_design.radii.ctrl)).bg(rgb(if resolved_mode == crate::app_icon::IconMode::Light { 0xF4F2F7 } else { 0x141219 })).flex().items_center().justify_center()
+                            })
+                            .child(gpui::img(preview).size(u(52.)).flex_none())
+                            .when(selected, |d| {
+                                d.child(
+                                    div()
+                                        .absolute()
+                                        .top(u(-3.))
+                                        .right(u(-3.))
+                                        .size(u(16.))
+                                        .rounded(u(r_design.radii.pill))
+                                        .bg(rgb(theme::accent()))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(gpui::svg().path("icons/check.svg").size(u(10.)).text_color(rgb(theme::on(theme::accent())))),
+                                )
+                            }),
+                    )
                     .child(
                         div()
                             .max_w_full()
@@ -1103,7 +1145,6 @@ impl Settings {
             "Icon accent color",
             icon_color_note,
             div()
-                .when(active_is_violet, |d| d.opacity(0.6))
                 .child(choice_group(vec![
                     choice_item("icon-col-violet", "Signature Violet", icon_fixed)
                         .on_click(cx.listener(|this, _, _, cx| {

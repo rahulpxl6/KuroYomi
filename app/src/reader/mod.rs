@@ -439,7 +439,7 @@ impl Reader {
             chapter_scroll: UniformListScrollHandle::new(),
             glide: 0.,
             glide_at: Instant::now(),
-            stay_fullscreen: cfg!(target_os = "macos") && window.is_fullscreen(),
+            stay_fullscreen: window.is_fullscreen(),
             refit: false,
             decoded_for: initial_vp,
             resize_gen: 0,
@@ -551,6 +551,7 @@ impl Reader {
     pub(in crate::reader) fn bump_generation(&mut self) -> u64 {
         self.generation += 1;
         self.cancel_gen.store(self.generation, std::sync::atomic::Ordering::Relaxed);
+        self.warming.clear();
         self.generation
     }
 

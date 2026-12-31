@@ -433,6 +433,12 @@ pub struct Settings {
     design_studio_open: bool,
     design_group: crate::design::FamilyGroup,
     design_show_all: bool,
+    design_expanded_families: std::collections::HashSet<crate::design::Family>,
+    start_on_open: bool,
+    start_on_search: Entity<TextInput>,
+    start_on_scroll: gpui::ScrollHandle,
+    design_undo_spec: Option<crate::design::DesignSpec>,
+    design_undo_presets: Option<String>,
     design_preview_palette: &'static str,
     design_search: Entity<TextInput>,
     design_search_query: String,
@@ -688,6 +694,9 @@ impl Settings {
         cx.observe(&font_search, |this, _, cx| this.filter_fonts(cx)).detach();
 
         let custom_name = plain("Theme name", "Midnight", cx);
+        let start_on_search = plain("Search startup page…", "", cx);
+        start_on_search.update(cx, |i, _| i.compact = true);
+        cx.observe(&start_on_search, |_, _, cx| cx.notify()).detach();
         let custom_bg = plain("#10141E", "#10141E", cx);
         let custom_surface = plain("#192030", "#192030", cx);
         let custom_accent = plain("#4C9BFF", "#4C9BFF", cx);
@@ -941,6 +950,12 @@ impl Settings {
             design_studio_open: false,
             design_group: crate::design::FamilyGroup::Foundation,
             design_show_all: false,
+            design_expanded_families: Default::default(),
+            start_on_open: false,
+            start_on_search,
+            start_on_scroll: gpui::ScrollHandle::new(),
+            design_undo_spec: None,
+            design_undo_presets: None,
             design_preview_palette: "",
             design_search,
             design_search_query: String::new(),
@@ -1317,6 +1332,10 @@ impl Settings {
         self.design_preview_palette = "";
         self.design_preset_rename_id = None;
         self.confirm_design_preset_delete = None;
+        self.design_expanded_families.clear();
+        self.design_undo_spec = None;
+        self.design_undo_presets = None;
+        self.design_import.update(cx, |i, cx| i.clear(cx));
         self.design_preset_name.update(cx, |i, cx| i.clear(cx));
         self.design_preset_rename_input.update(cx, |i, cx| i.clear(cx));
         if !self.design_search_query.is_empty() {
@@ -1360,6 +1379,7 @@ impl Settings {
             self.pin_input.update(cx, |i, cx| i.clear(cx));
         }
         self.page = page;
+        self.start_on_open = false;
         self.design_studio_open = false;
         self.reset_design_studio_transient(cx);
         self.clear_confirms();
@@ -1601,6 +1621,11 @@ impl Settings {
         }
         if self.custom_open {
             self.custom_open = false;
+            cx.notify();
+            return true;
+        }
+        if self.start_on_open {
+            self.start_on_open = false;
             cx.notify();
             return true;
         }
@@ -2655,7 +2680,9 @@ impl Render for Settings {
                                 }
                             })
                             .when(!on, |d| d.hover(|s| s.bg(rgb(theme::hover()))))
-                            .tooltip(move |_, cx| cx.new(|_| crate::Tip(rail_tip.clone())).into())
+                            .when(crate::content_width(window) / crate::zoom().max(0.1) < 780., |d| {
+                                d.tooltip(move |_, cx| cx.new(|_| crate::Tip(rail_tip.clone())).into())
+                            })
                             .when(on && use_tick, |d| {
                                 d.child(
                                     div()

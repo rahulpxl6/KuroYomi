@@ -43,7 +43,7 @@ impl Settings {
         );
         let auto_webtoon = self.toggle_row(
             "auto-webtoon-sw",
-            "Auto Webtoon Mode",
+            "Auto webtoon mode",
             "Open long-strip and webtoon series vertically unless a custom layout is saved.",
             prefs.auto_webtoon,
             |p, v| p.auto_webtoon = v,
@@ -269,7 +269,7 @@ impl Settings {
 
         let tap_zones = row(
             "Tap zones",
-            "How clicks turn pages. Kindle puts next on the right two-thirds; Off leaves only keys and scroll.",
+            "How clicks turn pages. Kindle puts Next on the larger lower area (mirrored in RTL); Off leaves only keys and scroll.",
             choice_group(
                 crate::reader::TAP_ZONES
                     .into_iter()
@@ -338,7 +338,11 @@ impl Settings {
         );
         let vzoom_row = self.toggle_row("vz-sw", "Disable vertical zoom", "Ignore accidental zoom keys while scrolling vertically.", prefs.reader_disable_vertical_zoom, |p, v| p.reader_disable_vertical_zoom = v);
 
-        let preload_eff = if prefs.reader_preload == 0 { 3 } else { prefs.reader_preload };
+        let preload_eff = if prefs.reader_preload == 0 {
+            if paged_mode && !double && !layout_auto { 3 } else { 5 }
+        } else {
+            prefs.reader_preload
+        };
         let preload_row = row(
             "Preload pages ahead",
             "Number of upcoming pages fetched in the background while reading.",
@@ -354,7 +358,19 @@ impl Settings {
                     .collect(),
             ),
         );
-        let aggressive = self.toggle_row("agg-pages-sw", "Aggressively load pages", "Cache the rest of the chapter after nearby pages load.", prefs.aggressive_pages, |p, v| p.aggressive_pages = v);
+        let aggressive = div()
+            .when(prefs.incognito, |d| d.opacity(0.6))
+            .child(self.toggle_row(
+                "agg-pages-sw",
+                "Aggressively load pages",
+                if prefs.incognito {
+                    "Paused in Incognito — won't write pages to disk while Incognito is on."
+                } else {
+                    "Cache the rest of the chapter after nearby pages load."
+                },
+                prefs.aggressive_pages,
+                |p, v| p.aggressive_pages = v,
+            ));
         let mark_eff = if prefs.reader_mark_read_pct == 0 { 100 } else { prefs.reader_mark_read_pct };
         let mark_pct_row = row(
             "Mark chapter read at",
@@ -387,17 +403,18 @@ impl Settings {
                     move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_skip_filtered = !p.reader_skip_filtered))
                 })),
         );
-        let skip_dups = self.toggle_row("reader_skip_duplicates", "Skip duplicate chapters", "Follow one scanlator per chapter number when moving through the series.", prefs.reader_skip_duplicates, |p, v| p.reader_skip_duplicates = v);
+        let skip_dups = self.toggle_row("skip-dups-sw", "Skip duplicate chapters", "Follow one scanlator per chapter number when moving through the series.", prefs.reader_skip_duplicates, |p, v| p.reader_skip_duplicates = v);
         let preserve_pos = self.toggle_row("preserve-pos-sw", "Preserve position on read", "Keep saved page progress when reopening chapters already marked read.", prefs.preserve_position_on_read, |p, v| p.preserve_position_on_read = v);
         let always_tr_row = self.toggle_row("alw-tr-sw", "Always show chapter transition", "Show chapter transition cards with adjacent page previews.", prefs.reader_always_transition, |p, v| p.reader_always_transition = v);
         let force_hseek_row = self.toggle_row("hseek-sw", "Force horizontal seekbar", "Keep the page scrubber horizontal along the bottom in vertical mode.", prefs.reader_force_horizontal_seekbar, |p, v| p.reader_force_horizontal_seekbar = v);
         let hidden_btns = prefs.reader_hidden_buttons.clone();
         let bottom_btns_row = row(
             "Reader bottom buttons",
-            "Toggle which optional controls appear in the reader toolbar.",
+            "Toggle optional toolbar controls. Navigation, chapters, and layout stay pinned.",
             div()
                 .flex()
                 .flex_wrap()
+                .items_center()
                 .gap(u(6.))
                 .children([("bookmark", "Bookmark"), ("auto_scroll", "Auto-scroll"), ("zoom", "Zoom"), ("ocr", "OCR")].into_iter().map(|(k, lbl)| {
                     let shown = !hidden_btns.iter().any(|b| b == k);
@@ -411,12 +428,18 @@ impl Settings {
                             }
                         }));
                     })
-                })),
+                }))
+                .when(!hidden_btns.is_empty(), |d| {
+                    let store = self.store.clone();
+                    d.child(ui::action_button_compact("rbtn-reset", "Reset", ButtonTone::Ghost).on_click(move |_, _, cx| {
+                        store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_hidden_buttons.clear()));
+                    }))
+                }),
         );
         let reader_hud = self.toggle_row("hud-sw", "Page indicator HUD", "Show a minimal page number and progress pill while reading. Press H to toggle.", prefs.reader_hud, |p, v| p.reader_hud = v);
         let fullscreen = self.toggle_row("full-sw", "Fullscreen reader", "Enter fullscreen when opening a chapter and exit when closing. Press F or F11 to toggle.", prefs.reader_fullscreen, |p, v| p.reader_fullscreen = v);
         let ocr_lang_row = row(
-            "OCR language (Windows Media OCR)",
+            "OCR language",
             "Language pack used when pressing T / OCR in the reader for Japanese, Korean, or Chinese raws.",
             choice_group(
                 [("", "Auto"), ("ja", "Japanese"), ("ko", "Korean"), ("zh-Hans", "Chinese (S)"), ("zh-Hant", "Chinese (T)"), ("en-US", "English")]
@@ -438,7 +461,7 @@ impl Settings {
             (paged_mode && (double || layout_auto)).then_some(self.tracked_row(schema::ids::RDR_PAGE_OFFSET, page_offset)),
             (paged_mode && (double || layout_auto)).then_some(self.tracked_row(schema::ids::RDR_INVERT_DOUBLE, invert_double_row)),
             (paged_mode && (double || layout_auto)).then_some(self.tracked_row(schema::ids::RDR_CENTER_MARGIN, center_margin_row)),
-            Some(self.tracked_row(schema::ids::RDR_PAGE_SPACING, page_spacing)),
+            (!paged_mode || double || layout_auto).then_some(self.tracked_row(schema::ids::RDR_PAGE_SPACING, page_spacing)),
             Some(self.tracked_row(schema::ids::RDR_SPLIT_WIDE, split_row)),
             Some(self.tracked_row(schema::ids::RDR_ROTATE_WIDE, rotate_row)),
             Some(self.tracked_row(schema::ids::RDR_CROP_BORDERS, crop_row)),
@@ -463,8 +486,8 @@ impl Settings {
         .collect();
 
         let nav_rows: Vec<gpui::Div> = [
-            Some(self.tracked_row(schema::ids::RDR_TAP_ZONES, tap_zones)),
-            Some(self.tracked_row(schema::ids::RDR_VTAP_ZONES, v_tap_row)),
+            paged_mode.then_some(self.tracked_row(schema::ids::RDR_TAP_ZONES, tap_zones)),
+            (!paged_mode).then_some(self.tracked_row(schema::ids::RDR_VTAP_ZONES, v_tap_row)),
             Some(self.tracked_row(schema::ids::RDR_TAP_INVERT, tap_inv_row)),
             Some(self.tracked_row(schema::ids::RDR_TAP_SMALLER, tap_sml_row)),
             Some(self.tracked_row(schema::ids::RDR_TAP_OVERLAY, tap_overlay_row)),
@@ -479,20 +502,23 @@ impl Settings {
         .flatten()
         .collect();
 
-        let behavior_rows = vec![
-            self.tracked_row(schema::ids::RDR_PRELOAD, preload_row),
-            self.tracked_row(schema::ids::RDR_AGGRESSIVE, aggressive),
-            self.tracked_row(schema::ids::RDR_MARK_READ_PCT, mark_pct_row),
-            self.tracked_row(schema::ids::RDR_SKIP_CHAPTERS, skip_row),
-            self.tracked_row(schema::ids::RDR_SKIP_DUPS, skip_dups),
-            self.tracked_row(schema::ids::RDR_PRESERVE_POS, preserve_pos),
-            self.tracked_row(schema::ids::RDR_ALWAYS_TRANS, always_tr_row),
-            self.tracked_row(schema::ids::RDR_FORCE_HSEEK, force_hseek_row),
-            self.tracked_row(schema::ids::RDR_BOTTOM_BTNS, bottom_btns_row),
-            self.tracked_row(schema::ids::RDR_HUD, reader_hud),
-            self.tracked_row(schema::ids::RDR_FULLSCREEN, fullscreen),
-            self.tracked_row(schema::ids::RDR_OCR_LANG, ocr_lang_row),
-        ];
+        let behavior_rows: Vec<gpui::Div> = [
+            Some(self.tracked_row(schema::ids::RDR_PRELOAD, preload_row)),
+            Some(self.tracked_row(schema::ids::RDR_AGGRESSIVE, aggressive)),
+            Some(self.tracked_row(schema::ids::RDR_MARK_READ_PCT, mark_pct_row)),
+            Some(self.tracked_row(schema::ids::RDR_SKIP_CHAPTERS, skip_row)),
+            Some(self.tracked_row(schema::ids::RDR_SKIP_DUPS, skip_dups)),
+            Some(self.tracked_row(schema::ids::RDR_PRESERVE_POS, preserve_pos)),
+            Some(self.tracked_row(schema::ids::RDR_ALWAYS_TRANS, always_tr_row)),
+            (!paged_mode).then_some(self.tracked_row(schema::ids::RDR_FORCE_HSEEK, force_hseek_row)),
+            Some(self.tracked_row(schema::ids::RDR_BOTTOM_BTNS, bottom_btns_row)),
+            Some(self.tracked_row(schema::ids::RDR_HUD, reader_hud)),
+            Some(self.tracked_row(schema::ids::RDR_FULLSCREEN, fullscreen)),
+            Some(self.tracked_row(schema::ids::RDR_OCR_LANG, ocr_lang_row)),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
 
         vec![
             section("Reading mode & layout", "", many(layout_rows)),

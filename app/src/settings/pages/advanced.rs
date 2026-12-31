@@ -331,14 +331,21 @@ impl Settings {
                     .child(
                         ui::action_button_compact(
                             "maint-reset-browser-only",
-                            "Reset browser-only hosts",
-                            ButtonTone::Secondary,
+                            if confirm_key == Some("reset-browser-only") { "Confirm reset?" } else { "Reset browser-only hosts" },
+                            if confirm_key == Some("reset-browser-only") { ButtonTone::DangerSolid } else { ButtonTone::Secondary },
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.confirm_maint = None;
-                            this.confirm_task = None;
-                            this.maint_note = "Resetting browser-only hosts…".into();
-                            cx.emit(SettingsEvent::ResetBrowserOnly);
+                            if this.confirm_maint != Some("reset-browser-only") {
+                                this.clear_confirms();
+                                this.confirm_maint = Some("reset-browser-only");
+                                this.arm_confirm_timer(cx);
+                                this.maint_note = "Click again to reset browser-only host overrides and session entries.".into();
+                            } else {
+                                this.confirm_maint = None;
+                                this.confirm_task = None;
+                                this.maint_note = "Resetting browser-only hosts…".into();
+                                cx.emit(SettingsEvent::ResetBrowserOnly);
+                            }
                             cx.notify();
                         })),
                     )

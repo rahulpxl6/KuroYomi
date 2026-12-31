@@ -25,6 +25,7 @@ enum Go {
     RefreshLibrary,
     RandomSeries,
     Shortcuts,
+    LockApp,
     OpenDataFolder,
     Theme(String),
 }
@@ -378,6 +379,7 @@ impl Root {
             ("Refresh library", Go::RefreshLibrary, String::new()),
             ("Random series", Go::RandomSeries, String::new()),
             ("Open data folder", Go::OpenDataFolder, String::new()),
+            ("Lock app", Go::LockApp, crate::ui::shortcut_label(&[crate::ui::ShortcutMod::CmdOrCtrl, crate::ui::ShortcutMod::Alt], "L")),
             ("Keyboard shortcuts", Go::Shortcuts, cmd("/")),
         ];
         out.extend(actions.into_iter().filter(|(l, _, _)| hit(l)).map(|(l, go, hint)| Entry {
@@ -577,6 +579,7 @@ impl Root {
                 }
             }
             Go::Shortcuts => self.open_shortcuts(cx),
+            Go::LockApp => self.lock_if_configured(cx),
             Go::OpenDataFolder => {
                 let dir = self.store.read(cx).dir();
                 crate::open_folder(&dir);

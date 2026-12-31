@@ -500,6 +500,7 @@ impl Reader {
         }
         if self.ocr_open {
             self.close_ocr_drawer(cx);
+            window.focus(&self.focus, cx);
             return true;
         }
         if self.auto_scrolling {
@@ -509,6 +510,9 @@ impl Reader {
         }
         if let Some(menu) = self.menu {
             self.toggle_menu(menu, cx);
+            if menu == Menu::Chapters {
+                window.focus(&self.focus, cx);
+            }
             return true;
         }
         false
@@ -565,13 +569,16 @@ impl Reader {
                     cx.emit(ReaderEvent::Close);
                 }
             }
-            (_, "v") if no_cmd => self.toggle_mode(window, cx),
-            (_, "g") if no_cmd && (self.mode == Mode::Vertical || self.effective_double_page()) => self.cycle_page_gap(cx),
-            (_, "f") if no_cmd => window.toggle_fullscreen(),
-            (_, "f11") => window.toggle_fullscreen(),
-            (_, "b") if no_cmd => self.open_in_browser(cx),
-            (_, "m") if no_cmd => self.toggle_bookmark_chapter(cx),
-            (_, "h") if no_cmd => {
+            (_, "v") if no_cmd && !ev.is_held => self.toggle_mode(window, cx),
+            (_, "g") if no_cmd && !ev.is_held && (self.mode == Mode::Vertical || self.effective_double_page()) => self.cycle_page_gap(cx),
+            (_, "f") if no_cmd && !ev.is_held => window.toggle_fullscreen(),
+            (_, "f11") if !ev.is_held => window.toggle_fullscreen(),
+            (_, "b") if no_cmd && !ev.is_held => self.open_in_browser(cx),
+            (_, "m") if no_cmd && !ev.is_held => self.toggle_bookmark_chapter(cx),
+            (_, "l") if no_cmd && !ev.is_held => self.toggle_menu(Menu::Layout, cx),
+            (_, "?") if no_cmd && !ev.is_held => self.toggle_menu(Menu::Keys, cx),
+            (_, "/") if no_cmd && mods.shift && !ev.is_held => self.toggle_menu(Menu::Keys, cx),
+            (_, "h") if no_cmd && !ev.is_held => {
                 self.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_hud = !p.reader_hud));
                 cx.notify();
             }
@@ -584,18 +591,20 @@ impl Reader {
                 }
             }
             (Mode::Vertical, "a") if no_cmd && !ev.is_held => self.toggle_auto_scroll(cx),
-            (Mode::Paged, "d") if no_cmd => self.set_page_layout(if self.effective_double_page() { "single" } else { "double" }, window, cx),
-            (Mode::Paged, "o") if no_cmd && self.effective_double_page() => self.toggle_shift(window, cx),
+            (Mode::Paged, "d") if no_cmd && !ev.is_held => self.set_page_layout(if self.effective_double_page() { "single" } else { "double" }, window, cx),
+            (Mode::Paged, "o") if no_cmd && !ev.is_held && self.effective_double_page() => self.toggle_shift(window, cx),
             (Mode::Paged, "right") if no_cmd && mods.shift => self.step_single(self.forward(), window, cx),
             (Mode::Paged, "left") if no_cmd && mods.shift => self.step_single(-self.forward(), window, cx),
             (Mode::Paged, "right") if no_cmd => self.go(self.forward(), window, cx),
             (Mode::Paged, "left") if no_cmd => self.go(-self.forward(), window, cx),
-            (Mode::Paged, "space" | "pagedown" | "down") if no_cmd => self.go(1, window, cx),
-            (Mode::Paged, "pageup" | "up") if no_cmd => self.go(-1, window, cx),
+            (Mode::Paged, "space") if no_cmd && mods.shift => self.go(-1, window, cx),
+            (Mode::Paged, "space" | "pagedown" | "down" | "j") if no_cmd => self.go(1, window, cx),
+            (Mode::Paged, "pageup" | "up" | "k") if no_cmd => self.go(-1, window, cx),
             (Mode::Paged, "home") if no_cmd => {
                 self.ocr_selecting = false;
                 self.ocr_drag = None;
                 self.ocr_crop = None;
+                self.panel_idx = 0;
                 self.reading_up = false;
                 self.page = 0;
                 self.split_step = false;
@@ -611,6 +620,7 @@ impl Reader {
                 self.ocr_drag = None;
                 self.ocr_crop = None;
                 self.reading_up = false;
+                self.panel_idx = 0;
                 self.split_step = false;
                 self.page = if self.effective_double_page() { last_lead(self.pages.len(), self.shift_pages) } else { self.pages.len() - 1 };
                 self.pan = point(0., 0.);
@@ -633,8 +643,9 @@ impl Reader {
             }
             (Mode::Vertical, "left") if no_cmd && !ev.is_held => self.prev_chapter(cx),
             (Mode::Vertical, "right") if no_cmd && !ev.is_held => self.next_chapter(cx),
-            (Mode::Vertical, "down" | "s") if no_cmd => self.glide_by(KEY_STEP, cx),
-            (Mode::Vertical, "up" | "w") if no_cmd => self.glide_by(-KEY_STEP, cx),
+            (Mode::Vertical, "down" | "s" | "j") if no_cmd => self.glide_by(KEY_STEP, cx),
+            (Mode::Vertical, "up" | "w" | "k") if no_cmd => self.glide_by(-KEY_STEP, cx),
+            (Mode::Vertical, "space") if no_cmd && mods.shift => self.glide_by(-screen, cx),
             (Mode::Vertical, "space" | "pagedown") if no_cmd => self.glide_by(screen, cx),
             (Mode::Vertical, "pageup") if no_cmd => self.glide_by(-screen, cx),
             _ => return,

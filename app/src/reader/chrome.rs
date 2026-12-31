@@ -75,7 +75,7 @@ impl Reader {
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(until.saturating_duration_since(Instant::now())).await;
             let _ = this.update(cx, |this, cx| {
-                if this.chrome_gen == generation {
+                if this.chrome_gen == generation && !this.chrome_hover && !this.scrubbing && this.menu.is_none() {
                     this.chrome = false;
                     cx.notify();
                 }
@@ -92,11 +92,14 @@ impl Reader {
         let vertical = self.mode == Mode::Vertical && !self.store.read(cx).prefs().reader_force_horizontal_seekbar;
         let is_v_mode = self.mode == Mode::Vertical;
         let (vw, vh) = (f32::from(self.viewport.width), f32::from(self.viewport.height));
-        let length = if vertical { vh - f32::from(crate::u(72. + 112.)) } else { (vw * 0.6).min(f32::from(crate::u(640.))) };
+        let length = if vertical {
+            vh - f32::from(crate::u(72. + 112.))
+        } else {
+            (vw - f32::from(crate::u(260.))).min(vw * 0.6).clamp(f32::from(crate::u(80.)), f32::from(crate::u(640.)))
+        };
         let step = dot_step(length, n);
         let flip = self.rtl && self.mode == Mode::Paged;
         let at_frac = |f: f32| relative(if flip { 1. - f.clamp(0., 1.) } else { f.clamp(0., 1.) });
-        let at = |i: usize| at_frac(if n > 1 { i as f32 / (n - 1) as f32 } else { 0. });
         let active_frac = if is_v_mode {
             self.vertical_progress()
         } else if n > 1 {
@@ -134,8 +137,13 @@ impl Reader {
             } else {
                 format!("{}", local_page + 1)
             };
+            let label_left = if vertical {
+                None
+            } else {
+                Some(if is_v_mode { active_frac.clamp(0.06, 0.90) } else { (if flip { 1. - active_frac } else { active_frac }).clamp(0.06, 0.90) })
+            };
             let l = div().absolute().font_family(crate::fonts::mono()).text_size(crate::u(12.)).text_color(rgb(theme::text())).bg(rgb(theme::surface())).px_1().rounded(crate::u(crate::design::resolved().radii.badge)).whitespace_nowrap().child(text);
-            if vertical { l.right(crate::u(30.)).top(at_frac(active_frac)).mt(crate::u(-9.)) } else { l.bottom(crate::u(22.)).left(if is_v_mode { at_frac(active_frac) } else { at(local_page) }).ml(crate::u(-12.)) }
+            if vertical { l.right(crate::u(30.)).top(at_frac(active_frac)).mt(crate::u(-9.)) } else { l.bottom(crate::u(22.)).left(relative(label_left.unwrap_or(0.5))).ml(crate::u(-16.)) }
         });
 
         // Listening on the whole window keeps a drag going when the pointer leaves the bar.
@@ -192,6 +200,10 @@ impl Reader {
                 this.extend_chrome(cx);
             } else {
                 this.auto_scroll_at = Instant::now();
+                if this.chrome && !this.scrubbing && this.menu.is_none() {
+                    this.chrome_until = Instant::now() + Duration::from_secs(2);
+                    this.schedule_hide(cx);
+                }
             }
         };
         let scrubber_bounds = self.scrubber_bounds.clone();
@@ -213,8 +225,7 @@ impl Reader {
             String::new()
         };
         let filmstrip_bounds = self.filmstrip_bounds.clone();
-        let side_rail = re_var == crate::design::Variant::C
-            || (re_var == crate::design::Variant::D && vertical);
+        let side_rail = matches!(re_var, crate::design::Variant::C | crate::design::Variant::D);
         let show_filmstrip = n > 1
             && self.menu.is_none()
             && self.filmstrip_open
@@ -225,13 +236,15 @@ impl Reader {
         let max_strip_w = (self.viewport.width - crate::u(32.)).max(crate::u(120.));
         let max_rail_h = (self.viewport.height - crate::u(140.)).max(crate::u(120.));
         let filmstrip_tile = |li: usize, abs_page: usize, tw: f32, th: f32, cx: &mut Context<Self>| {
-            let active = li == local_page;
+            let active = li >= local_page && li <= last_shown;
             let done = li < local_page;
             let thumb = self
                 .filmstrip_thumbs
                 .get(&self.filmstrip_key(abs_page))
                 .and_then(|p| p.first().cloned());
             let has_thumb = thumb.is_some();
+            let seg_ch = seg.chapter;
+            let tile_tip: SharedString = format!("Page {}", li + 1).into();
             div()
                 .id(("filmstrip-tile", li))
                 .relative()
@@ -241,6 +254,7 @@ impl Reader {
                 .rounded(crate::u(r.radii.badge))
                 .overflow_hidden()
                 .cursor_pointer()
+                .tooltip(move |_, cx| cx.new(|_| crate::Tip(tile_tip.clone())).into())
                 .bg(if active {
                     rgb(theme::wash())
                 } else if done {
@@ -249,7 +263,7 @@ impl Reader {
                     rgb(theme::surface())
                 })
                 .when_some(thumb, |d, tile| {
-                    d.child(img(tile).size_full().object_fit(ObjectFit::Cover))
+                    d.child(img(tile).size_full().object_fit(ObjectFit::Contain))
                 })
                 .when(r.edge_style != crate::design::EdgeStyle::SolidFill, |d| {
                     d.border_1().border_color(if active && r.allows_colored_outer_ring {
@@ -261,6 +275,17 @@ impl Reader {
                         crate::ui::control_border_color(&r)
                     })
                 })
+                .when(active, |d| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .right_0()
+                            .h(px(3.))
+                            .bg(rgb(theme::accent())),
+                    )
+                })
                 .child(
                     div()
                         .absolute()
@@ -271,13 +296,14 @@ impl Reader {
                         .py(crate::u(1.))
                         .flex()
                         .justify_center()
-                        .when(has_thumb, |d| d.bg(theme::with_alpha(0x000000, 0x9E)))
+                        .when(active, |d| d.bg(rgb(theme::accent())))
+                        .when(!active && has_thumb, |d| d.bg(theme::with_alpha(0x000000, 0x9E)))
                         .font_family(crate::fonts::mono())
                         .text_size(crate::u(8.5))
-                        .text_color(rgb(if has_thumb {
+                        .text_color(rgb(if active {
+                            theme::on(theme::accent())
+                        } else if has_thumb {
                             0xFFFFFF
-                        } else if active {
-                            theme::accent_text()
                         } else {
                             theme::faint()
                         }))
@@ -285,7 +311,16 @@ impl Reader {
                 )
                 .on_click(cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
-                    this.jump_to_page(abs_page, window, cx);
+                    let target_local = if this.effective_double_page()
+                        && ((this.shift_pages && li > 0 && li.is_multiple_of(2)) || (!this.shift_pages && !li.is_multiple_of(2)))
+                    {
+                        li - 1
+                    } else {
+                        li
+                    };
+                    if let Some(target) = this.page_index_of(seg_ch, target_local) {
+                        this.jump_to_page(target, window, cx);
+                    }
                     this.show_chrome(Duration::from_secs(3), cx);
                 }))
         };
@@ -293,9 +328,12 @@ impl Reader {
             let max_tiles = if side_rail { 12usize } else { 18usize };
             let (start, end) = filmstrip_window(n, local_page, max_tiles);
             let (tw, th) = if side_rail { (34., 48.) } else { (32., 46.) };
-            let tiles: Vec<AnyElement> = (start..end)
+            let mut tiles: Vec<AnyElement> = (start..end)
                 .map(|li| filmstrip_tile(li, seg.start + li, tw, th, cx).into_any_element())
                 .collect();
+            if !side_rail && flip {
+                tiles.reverse();
+            }
             let shell = div()
                 .relative()
                 .when(!side_rail, |d| d.max_w(max_strip_w))
@@ -392,18 +430,23 @@ impl Reader {
             })
             .bg(bar_bg)
             .when(!docked_bar, |d| crate::ui::apply_overlay_rim_stateful(d, &r))
-            .when(!vertical, |d| {
+            .when(!docked_bar && !vertical, |d| d.max_w(max_strip_w).overflow_hidden())
+            .when(!vertical && !docked_bar && re_var != crate::design::Variant::D, |d| {
                 d.child(
                     div()
                         .flex_none()
                         .font_family(crate::fonts::mono())
                         .text_size(crate::u(11.5))
                         .text_color(rgb(theme::muted()))
-                        .child(format!("{}/{n}", local_page + 1)),
+                        .child(if last_shown > local_page {
+                            format!("{}–{}/{n}", local_page + 1, last_shown + 1)
+                        } else {
+                            format!("{}/{n}", local_page + 1)
+                        }),
                 )
             })
             .child(track)
-            .when(show_meta, |d| {
+            .when(show_meta && !docked_bar, |d| {
                 d.child(
                     div()
                         .flex_none()
@@ -412,7 +455,7 @@ impl Reader {
                         .text_color(rgb(theme::accent_text()))
                         .child(format!("{:.0}%", self.zoom * 100.)),
                 )
-                .when(!pill_clock.is_empty(), |d| {
+                .when(!pill_clock.is_empty() && re_var != crate::design::Variant::D, |d| {
                     d.child(
                         div()
                             .flex_none()
@@ -453,7 +496,7 @@ impl Reader {
                             .child(rail),
                     )
                 })
-                .when(show_strip_toggle, |d| {
+                .when(show_strip_toggle && self.menu.is_none(), |d| {
                     d.child(
                         div()
                             .absolute()
@@ -490,7 +533,7 @@ impl Reader {
                         div()
                             .absolute()
                             .right(crate::u(16.))
-                            .top(crate::u(24.))
+                            .top(crate::u(if re_var == crate::design::Variant::D { 48. } else { 24. }))
                             .bottom(crate::u(96.))
                             .flex()
                             .items_center()
@@ -637,9 +680,10 @@ impl Reader {
             div()
                 .min_h(crate::u(32.))
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .justify_between()
-                .gap(crate::u(14.))
+                .gap(crate::u(10.))
                 .child(div().flex().items_center().gap(crate::u(6.)).child(label).children(badge))
                 .child(options)
         };
@@ -780,26 +824,37 @@ impl Reader {
                         .child(lbl)
                 }))
         };
+        let per_series_on = self.per_series;
         let content: Vec<AnyElement> = match tab {
             1 => vec![
                 row("Background", "", bg_opts).into_any_element(),
-                row("Brightness", "", brightness).into_any_element(),
-                row("Color filter", "", tints).into_any_element(),
+                row(if per_series_on { "Brightness (Global)" } else { "Brightness" }, "", brightness).into_any_element(),
+                row(if per_series_on { "Color filter (Global)" } else { "Color filter" }, "", tints).into_any_element(),
             ]
             .into_iter()
             .chain(warm_opts.map(|o| row("Warm strength", "", o).into_any_element()))
             .collect(),
             2 => {
                 let mut rows = vec![
-                    row(if paged { "Tap zones" } else { "Vertical taps" }, "", if paged { zone_opts } else { v_zone_opts }).into_any_element(),
-                    row("Zone options", "", tap_mod_opts).into_any_element(),
+                    row(
+                        if paged {
+                            if per_series_on { "Tap zones (Global)" } else { "Tap zones" }
+                        } else if per_series_on {
+                            "Vertical taps (Global)"
+                        } else {
+                            "Vertical taps"
+                        },
+                        "",
+                        if paged { zone_opts } else { v_zone_opts },
+                    ).into_any_element(),
+                    row(if per_series_on { "Zone options (Global)" } else { "Zone options" }, "", tap_mod_opts).into_any_element(),
                     zone_preview.into_any_element(),
-                    row("Transition card", "", trans_opts).into_any_element(),
-                    row("Seekbar", "", seek_opts).into_any_element(),
-                    row("Corner HUD", "H", hud_opts).into_any_element(),
+                    row(if per_series_on { "Transition card (Global)" } else { "Transition card" }, "", trans_opts).into_any_element(),
+                    row(if per_series_on { "Seekbar (Global)" } else { "Seekbar" }, "", seek_opts).into_any_element(),
+                    row(if per_series_on { "Corner HUD (Global)" } else { "Corner HUD" }, "H", hud_opts).into_any_element(),
                 ];
                 if let Some(o) = scroll_speed {
-                    rows.push(row("Scroll speed", "A", o).into_any_element());
+                    rows.push(row(if per_series_on { "Scroll speed (Global)" } else { "Scroll speed" }, "A", o).into_any_element());
                 }
                 rows
             }
@@ -846,7 +901,7 @@ impl Reader {
         let panel = panel("layout-menu")
             .bg(theme::with_alpha(theme::surface(), 0xEE))
             .w(crate::u(410.))
-            .max_w(self.viewport.width - crate::u(32.))
+            .max_w((self.viewport.width - crate::u(if paged { 44. } else { 88. })).max(crate::u(220.)))
             .max_h(self.viewport.height * 0.65)
             .overflow_y_scroll()
             .px(crate::u(14.))
@@ -897,6 +952,8 @@ impl Reader {
             ("Toggle vertical / paged", "V"),
             ("Cycle page gap", "G"),
             ("First / last page", "Home / End"),
+            ("Layout / Keys", "L / ?"),
+            ("Next / Prev (alt)", "J / K"),
             ("Guided panels", "P"),
             ("OCR / Dictionary", "T"),
             ("Bookmark chapter", "M"),
@@ -907,11 +964,20 @@ impl Reader {
             ("Open in browser", "B"),
             ("Close", "Esc"),
         ];
+        let keys_bottom = if crate::design::resolved().families.reader_empty == crate::design::Variant::B && self.mode == Mode::Paged {
+            96.
+        } else {
+            144.
+        };
+        let keys_right = if self.mode == Mode::Paged { 28. } else { 72. };
         panel("keys-menu")
             .absolute()
-            .right(crate::u(28.))
-            .bottom(crate::u(if crate::design::resolved().families.reader_empty == crate::design::Variant::B { 96. } else { 84. }))
+            .right(crate::u(keys_right))
+            .bottom(crate::u(keys_bottom))
             .w(crate::u(272.))
+            .max_w((self.viewport.width - crate::u(if self.mode == Mode::Paged { 40. } else { 88. })).max(crate::u(200.)))
+            .max_h(self.viewport.height * 0.65)
+            .overflow_y_scroll()
             .px(crate::u(16.))
             .py(crate::u(14.))
             .flex()
@@ -1062,7 +1128,7 @@ impl Reader {
                                         .into_any_element(),
                                 })
                             })
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .on_click(cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
                                 this.menu = None;
                                 let ch = &this.chapters[i];
@@ -1077,6 +1143,7 @@ impl Reader {
                                     });
                                 this.open_chapter(i, page, cx);
                                 this.show_chrome(Duration::from_secs(3), cx);
+                                window.focus(&this.focus, cx);
                             }))
                     })
                     .collect::<Vec<_>>()
@@ -1086,6 +1153,7 @@ impl Reader {
         .size_full();
         let panel = panel("chapter-menu")
             .w(crate::u(420.))
+            .max_w((self.viewport.width - crate::u(32.)).max(crate::u(240.)))
             .h(crate::u(420.).min(self.viewport.height * 0.65))
             .p(crate::u(8.))
             .flex()
