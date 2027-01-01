@@ -2213,7 +2213,11 @@ impl gpui::Render for Downloads {
             (_, true) => "Queue paused — resume to continue downloading".to_string(),
             (_, false) => String::new(),
         };
-        let cancel_armed = self.confirm_cancel_all.is_some_and(|t| t.elapsed() < ui::CONFIRM_FOR);
+        if self.queue.is_empty() || self.confirm_cancel_all.is_some_and(|t| t.elapsed() >= ui::CONFIRM_FOR) {
+            self.confirm_cancel_all = None;
+            self.confirm_cancel_task = None;
+        }
+        let cancel_armed = self.confirm_cancel_all.is_some();
         let button = |id: &'static str, label: &'static str| ui::action_button(id, label, ui::ButtonTone::Secondary);
         let retry_label: SharedString = format!("Retry all failed ({failed})").into();
         let drag_from = self.drag_from;
@@ -2235,20 +2239,26 @@ impl gpui::Render for Downloads {
                 State::Failed(_) => ui::RowRail::Failed,
                 State::Queued => ui::RowRail::None,
             };
+            let show_bar = is_running && !is_cancelling;
+            let bar_color = match &state {
+                State::Running(_, _) if this.paused => theme::faint(),
+                State::Failed(_) => theme::danger(),
+                _ => theme::accent(),
+            };
             let (pill_label, pill_tone, detail_text, fraction, color) = match &state {
-                _ if is_cancelling => ("Canceling".to_string(), ui::StatusTone::Neutral, "Stopping current request…".to_string(), 0., theme::faint()),
-                State::Queued if this.paused => ("Paused".to_string(), ui::StatusTone::Warn, "Paused".to_string(), 0., theme::faint()),
-                State::Queued => ("Waiting".to_string(), ui::StatusTone::Neutral, "Waiting".to_string(), 0., theme::faint()),
+                _ if is_cancelling => ("Canceling".to_string(), ui::StatusTone::Neutral, Some("Stopping current request…".to_string()), 0., theme::faint()),
+                State::Queued if this.paused => ("Paused".to_string(), ui::StatusTone::Warn, None, 0., theme::faint()),
+                State::Queued => ("Waiting".to_string(), ui::StatusTone::Neutral, None, 0., theme::faint()),
                 State::Running(d, n) if this.paused => {
                     let frac = *d as f32 / (*n).max(1) as f32;
-                    ("Paused".to_string(), ui::StatusTone::Warn, format!("{d} of {n} pages"), frac, theme::muted())
+                    ("Paused".to_string(), ui::StatusTone::Warn, Some(format!("{d} of {n} pages")), frac, theme::muted())
                 }
                 State::Running(d, n) => {
                     let frac = *d as f32 / (*n).max(1) as f32;
                     let pct = (frac * 100.).round() as usize;
-                    (format!("{pct}%"), ui::StatusTone::Accent, format!("{d} of {n} pages"), frac, theme::muted())
+                    (format!("{pct}%"), ui::StatusTone::Accent, Some(format!("{d} of {n} pages")), frac, theme::muted())
                 }
-                State::Failed(e) => ("Failed".to_string(), ui::StatusTone::Danger, e.clone(), 0., theme::danger_text()),
+                State::Failed(e) => ("Failed".to_string(), ui::StatusTone::Danger, Some(e.clone()), 0., theme::danger_text()),
             };
             let can_drag = is_queued && !grouped;
             let can_prioritize = is_queued && !grouped && i > first_wait;
@@ -2275,7 +2285,7 @@ impl gpui::Render for Downloads {
             let title_tip: SharedString = disp_title.clone().into();
             let ch_tip: SharedString = ch_name.clone().into();
             let src_tip: SharedString = src_name.clone().into();
-            let detail_tip: SharedString = detail_text.clone().into();
+            let detail_tip: Option<SharedString> = detail_text.clone().map(Into::into);
             let dl_base = ui::apply_row_rail(
                 div()
                     .id(SharedString::from(format!("dl-row-{stable_job_id}")))
@@ -2402,17 +2412,20 @@ impl gpui::Render for Downloads {
                             })
                             .child(div().flex_none().child(ui::status_pill(pill_label, pill_tone))),
                     )
-                    .child(ui::progress_bar(fraction, if is_failed { theme::danger() } else { theme::accent() }))
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("dl-detail-{stable_job_id}")))
-                            .truncate()
-                            .font_family(crate::fonts::mono())
-                            .text_size(u(11.))
-                            .text_color(rgb(color))
-                            .tooltip(move |_, cx| cx.new(|_| crate::Tip(detail_tip.clone())).into())
-                            .child(detail_text),
-                    ),
+                    .when(show_bar, |d| d.child(ui::progress_bar(fraction, bar_color)))
+                    .when_some(detail_text, |d, dt| {
+                        let dt_tip = detail_tip.clone().unwrap_or_default();
+                        d.child(
+                            div()
+                                .id(SharedString::from(format!("dl-detail-{stable_job_id}")))
+                                .truncate()
+                                .font_family(crate::fonts::mono())
+                                .text_size(u(11.))
+                                .text_color(rgb(color))
+                                .tooltip(move |_, cx| cx.new(|_| crate::Tip(dt_tip.clone())).into())
+                                .child(dt),
+                        )
+                    }),
             )
             .child(
                 div()
@@ -2532,28 +2545,15 @@ impl gpui::Render for Downloads {
             .pb(u(40.))
             .when_some(space_warning, |d, warn| {
                 d.child(
-                    div()
-                        .mb(u(12.))
-                        .px(u(12.))
-                        .py(u(8.))
-                        .rounded(u(crate::design::resolved().radii.ctrl))
-                        .bg(rgb(theme::warning_wash()))
-                        .when(crate::design::resolved().edge_style != crate::design::EdgeStyle::SolidFill, |d| {
-                            let r_w = crate::design::resolved();
-                            d.border_1().border_color(if r_w.allows_colored_outer_ring {
-                                theme::with_alpha(theme::warning(), 0x55)
-                            } else {
-                                ui::control_border_color(&r_w)
-                            })
-                        })
-                        .flex()
-                        .items_center()
-                        .gap(u(10.))
-                        .child(div().flex_1().text_size(u(12.5)).text_color(rgb(theme::warning())).child(warn))
-                        .child(ui::action_button_compact("dl-space-dismiss", "Dismiss", ui::ButtonTone::Ghost).on_click(cx.listener(|this, _, _, cx| {
+                    div().mb(u(12.)).child(ui::notice_banner(
+                        warn,
+                        ui::ToastTone::Warn,
+                        "dl-space-dismiss",
+                        cx.listener(|this, _, _, cx| {
                             this.space_warning = None;
                             cx.notify();
-                        }))),
+                        }),
+                    )),
                 )
             })
             .child(
@@ -2575,7 +2575,7 @@ impl gpui::Render for Downloads {
                     .when(!empty || self.paused, |d| d.child(ui::action_button("pause-queue", if self.paused { "Resume" } else { "Pause" }, if self.paused { ui::ButtonTone::Primary } else { ui::ButtonTone::Secondary }).on_click(cx.listener(|this, _, _, cx| this.toggle_pause(cx)))))
                     .when(failed > 0, |d| d.child(ui::action_button("retry", retry_label, ui::ButtonTone::Primary).on_click(cx.listener(|this, _, _, cx| this.retry(cx)))))
                     .when(!empty, |d| {
-                        d.child(ui::confirm_button("cancel-all", "Cancel all", "Confirm?", cancel_armed).on_click(cx.listener(|this, _, _, cx| {
+                        d.child(ui::confirm_button("cancel-all", "Cancel all", ui::confirm_label("cancel all"), cancel_armed).on_click(cx.listener(|this, _, _, cx| {
                             if this.confirm_cancel_all.is_some_and(|t| t.elapsed() < ui::CONFIRM_FOR) {
                                 this.cancel_all(cx);
                             } else {

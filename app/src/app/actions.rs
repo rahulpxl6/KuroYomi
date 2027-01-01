@@ -178,8 +178,19 @@ impl Root {
                 let (store, registry) = (self.store.clone(), self.registry.clone());
                 let view = cx.new(|cx| stats::StatsView::new(store, registry, cx));
                 self._subs.push(cx.subscribe_in(&view, window, |this, _, ev: &stats::StatsEvent, window, cx| match ev {
-                    stats::StatsEvent::OpenHistory => this.show(Tab::History, window, cx),
-                    stats::StatsEvent::OpenBrowse => this.show(Tab::Browse, window, cx),
+                    stats::StatsEvent::HistoryDay(day) => {
+                        this.show(Tab::History, window, cx);
+                        if let Some(h) = &this.history {
+                            let day = day.clone();
+                            h.update(cx, |h, cx| h.set_day_filter(Some(day), cx));
+                        }
+                    }
+                    stats::StatsEvent::Browse => this.show(Tab::Browse, window, cx),
+                    stats::StatsEvent::LibraryFilter(filter) => {
+                        let filter = filter.clone();
+                        this.show(Tab::Library, window, cx);
+                        this.library.update(cx, |lib, cx| lib.apply_stat_filter(filter, cx));
+                    }
                 }));
                 self.stats = Some(view);
             }

@@ -32,7 +32,7 @@ impl Settings {
                     None => img(plain).flex_none().size(u(32.)).rounded(u(logo_r)).into_any_element(),
                 };
                 let button = match user {
-                    Some(_) => ui::confirm_button_compact(("tracker-out", tracker as usize), "Sign out", "Confirm?", sign_out_armed).on_click(cx.listener(move |this, _, _, cx| {
+                    Some(_) => ui::confirm_button_compact(("tracker-out", tracker as usize), "Sign out", ui::confirm_label("sign out"), sign_out_armed).on_click(cx.listener(move |this, _, _, cx| {
                         if this.confirm_sign_out != Some(tracker) {
                             this.clear_confirms();
                             this.confirm_sign_out = Some(tracker);
@@ -431,7 +431,7 @@ impl Settings {
                     })
                     .when(md_has_rt && !md_busy, |d| {
                         d.child(
-                            ui::confirm_button_compact("md-clear-btn", "Disconnect", "Confirm?", md_clear_armed)
+                            ui::confirm_button_compact("md-clear-btn", "Disconnect", ui::confirm_label("disconnect"), md_clear_armed)
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     if !this.confirm_md_clear {
                                         this.clear_confirms();
@@ -460,7 +460,147 @@ impl Settings {
             )
             .when(!self.md_note.is_empty(), |d| d.child(note_line(&self.md_note)));
 
-        vec![
+        let overview_card = {
+            let s = self.store.read(cx);
+            let active_trackers: Vec<i64> = crate::track::TRACKERS
+                .into_iter()
+                .filter(|t| crate::track::configured(*t))
+                .collect();
+            let signed_in_n = active_trackers.iter().filter(|t| s.login(**t).is_some()).count();
+            let mut linked_series = 0usize;
+            let mut total_links = 0usize;
+            let mut by_tracker: Vec<(i64, usize)> = Vec::new();
+            let mut bucket_counts = [0usize; 5]; // Reading, Completed, On hold, Dropped, Plan to read
+            let mut score_sum = 0.0f64;
+            let mut score_n = 0usize;
+            for series in s.library() {
+                if !s.is_visible(crate::store::Area::Library, series, false) {
+                    continue;
+                }
+                let valid_tracks: Vec<&crate::store::Track> = series
+                    .tracks
+                    .iter()
+                    .filter(|t| t.media_id > 0 && active_trackers.contains(&t.tracker))
+                    .collect();
+                if valid_tracks.is_empty() {
+                    continue;
+                }
+                linked_series += 1;
+                total_links += valid_tracks.len();
+                for t in valid_tracks {
+                    if let Some((_, c)) = by_tracker.iter_mut().find(|(id, _)| *id == t.tracker) {
+                        *c += 1;
+                    } else {
+                        by_tracker.push((t.tracker, 1));
+                    }
+                    if let Some(b) = crate::track::status_bucket(t.tracker, t.status)
+                        && (1..=5).contains(&b)
+                    {
+                        bucket_counts[(b - 1) as usize] += 1;
+                    }
+                    if t.score > 0.0 {
+                        let scale_max = match t.tracker {
+                            crate::track::ANILIST | crate::track::MANGABAKA => 100.0,
+                            crate::track::KITSU => 20.0,
+                            _ => 10.0,
+                        };
+                        score_sum += ((t.score as f64 / scale_max) * 10.0).clamp(0.0, 10.0);
+                        score_n += 1;
+                    }
+                }
+            }
+            by_tracker.sort_by_key(|a| std::cmp::Reverse(a.1));
+            let r_ov = crate::design::resolved();
+            if signed_in_n == 0 && total_links == 0 {
+                // Keep D3's calm signed-out card when no trackers are connected or linked.
+                None
+            } else {
+                let avg_score = (score_n > 0).then(|| format!("{:.1}/10", score_sum / score_n as f64));
+                let status_labels = ["Reading", "Completed", "On hold", "Dropped", "Plan to read"];
+                let card = div()
+                    .p(u(14.))
+                    .rounded(u(r_ov.radii.card))
+                    .bg(rgb(theme::surface()))
+                    .flex()
+                    .flex_col()
+                    .gap(u(10.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .justify_between()
+                            .gap(u(8.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap(u(8.))
+                                    .child(ui::section_label("CROSS-TRACKER OVERVIEW", Some(linked_series)))
+                                    .child(ui::status_pill(
+                                        format!("{signed_in_n} of {} connected", active_trackers.len()),
+                                        if signed_in_n > 0 { ui::StatusTone::Ok } else { ui::StatusTone::Neutral },
+                                    ))
+                                    .when(total_links > 0, |d| {
+                                        d.child(ui::status_pill(
+                                            format!("{total_links} {}", if total_links == 1 { "link" } else { "links" }),
+                                            ui::StatusTone::Accent,
+                                        ))
+                                    })
+                                    .when_some(avg_score, |d, sc| {
+                                        d.child(ui::status_pill(format!("Avg {sc}"), ui::StatusTone::Warn))
+                                    }),
+                            ),
+                    )
+                    .when(!by_tracker.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .gap(u(6.))
+                                .children(by_tracker.into_iter().map(|(tid, cnt)| {
+                                    div()
+                                        .px(u(8.))
+                                        .py(u(3.))
+                                        .rounded(u(r_ov.radii.badge))
+                                        .bg(rgb(theme::panel_bg()))
+                                        .when(r_ov.edge_style != crate::design::EdgeStyle::SolidFill, |b| {
+                                            b.border_1().border_color(ui::control_border_color(&r_ov))
+                                        })
+                                        .flex()
+                                        .items_center()
+                                        .gap(u(5.))
+                                        .child(div().text_size(u(11.5)).text_color(rgb(theme::body())).child(crate::track::name(tid)))
+                                        .child(ui::badge_count(format!("{cnt}"), false))
+                                })),
+                        )
+                    })
+                    .when(bucket_counts.iter().any(|&n| n > 0), |d| {
+                        d.child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .gap(u(12.))
+                                .children(status_labels.into_iter().zip(bucket_counts).filter(|(_, n)| *n > 0).map(|(lbl, n)| {
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(u(4.))
+                                        .text_size(u(11.5))
+                                        .child(div().text_color(rgb(theme::muted())).child(lbl))
+                                        .child(div().font_family(crate::fonts::mono()).font_weight(FontWeight::SEMIBOLD).text_color(rgb(theme::text())).child(format!("{n}")))
+                                })),
+                        )
+                    });
+                Some(ui::apply_surface_rim(card, &r_ov, r_ov.radii.card))
+            }
+        };
+        let mut out = Vec::new();
+        if let Some(ov) = overview_card {
+            out.push(section("Overview", "Linked library entries across all configured trackers (respects Library visibility).", one(ov)));
+        }
+        out.extend([
             section("Tracking services", format!("Link a series from its page under Tracking. Chapters read in {} sync automatically. For MangaDex sign-in, see Source accounts below.", ui::APP_NAME), self.tracked_row(schema::ids::TRK_SERVICES, tracking)),
             section("Sync behavior", "", many(vec![
                 self.tracked_row(schema::ids::TRK_AUTO_LINK, auto_link),
@@ -469,7 +609,8 @@ impl Settings {
             ])),
             section("Enhanced self-hosted tracking", "Preview — connection testing only; full Komga, Kavita, and Suwayomi-Server clients are not implemented yet.", one(self.tracked_row(schema::ids::TRK_SELF_HOSTED, selfhosted_card))),
             section("Source accounts", "", one(self.tracked_row(schema::ids::TRK_MANGADEX_RT, mangadex_auth))),
-        ]
+        ]);
+        out
     }
 
 }

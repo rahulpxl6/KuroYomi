@@ -137,7 +137,7 @@ pub struct History {
     cols: usize,
     card_w: f32,
     content_w: f32,
-    last_filter_key: Option<(String, Filters, bool)>,
+    last_filter_key: Option<(String, Filters, bool, Option<String>)>,
     series_scroll: Option<gpui::ListOffset>,
     timeline_scroll: Option<gpui::ListOffset>,
     pending_scroll_restore: Option<gpui::ListOffset>,
@@ -146,10 +146,11 @@ pub struct History {
     load_task: Option<gpui::Task<()>>,
     data_gen: u64,
     store_gen_seen: (u64, u64, u64, u64, u64, u64),
-    built: Option<(u64, String, Filters, bool)>,
+    built: Option<(u64, String, Filters, bool, Option<String>)>,
     loaded: Option<u64>,
     loading: bool,
     filters: Filters,
+    day_filter: Option<String>,
     unfinished: HashSet<(String, String)>,
     selecting: bool,
     selected: HashSet<usize>,
@@ -234,12 +235,31 @@ impl History {
             loaded: None,
             loading: false,
             filters: Filters::default(),
+            day_filter: None,
             unfinished: HashSet::new(),
             selecting: false,
             selected: HashSet::new(),
             delete_error: false,
             _subs: subs,
         }
+    }
+
+    pub fn set_day_filter(&mut self, day: Option<String>, cx: &mut Context<Self>) {
+        self.day_filter = day;
+        if self.day_filter.is_some() {
+            self.view_mode.pick(1);
+            self.use_events = true;
+            if self.timeline_limit < 10_000 {
+                self.timeline_limit = 10_000;
+                self.loaded = None;
+            }
+        }
+        self.selecting = false;
+        self.selected.clear();
+        self.built = None;
+        self.list_layout = None;
+        self.list.reset_with_uniform_height(0, u(80.));
+        cx.notify();
     }
 
     pub fn close_overlay(&mut self, cx: &mut Context<Self>) -> bool {
@@ -391,7 +411,17 @@ impl History {
                                                     }
                                                     cx.notify();
                                                 }))
-                                            })),
+                                            }))
+                                            .when_some(self.day_filter.clone(), |d, day| {
+                                                d.child(
+                                                    ui::filter_chip("hist-day-chip", format!("{day} ×"), true)
+                                                        .h(u(28.))
+                                                        .tooltip(|_, cx| cx.new(|_| crate::Tip("Clear date filter from Statistics heatmap".into())).into())
+                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                            this.set_day_filter(None, cx);
+                                                        })),
+                                                )
+                                            }),
                                     )
                             }),
                     )
@@ -1500,7 +1530,7 @@ impl Render for History {
         };
         self.layout.pick(if as_list { 2 } else if as_pano { 1 } else { 0 });
         self.use_events = self.view_mode.selected == 1;
-        let key = (self.data_gen, self.query.clone(), self.filters, self.use_events);
+        let key = (self.data_gen, self.query.clone(), self.filters, self.use_events, self.day_filter.clone());
         if self.loaded != Some(self.data_gen) {
             if !self.loading {
                 self.loading = true;
@@ -1530,7 +1560,7 @@ impl Render for History {
             }
         }
         if self.built.as_ref() != Some(&key) {
-            let filter_key = (self.query.clone(), self.filters, self.use_events);
+            let filter_key = (self.query.clone(), self.filters, self.use_events, self.day_filter.clone());
             if self.last_filter_key.as_ref() != Some(&filter_key) {
                 self.selected.clear();
                 self.confirm_clear = None;
@@ -1546,6 +1576,7 @@ impl Render for History {
                         let saved = store.get(&e.source, &e.url);
                         let unfinished = !self.filters.manga || self.unfinished.contains(&(e.source.clone(), e.url.clone()));
                         if !self.filters.matches(saved, unfinished, e.page, e.pages) { return false }
+                        if let Some(day) = &self.day_filter && crate::time::ymd(e.at) != *day { return false }
                         if q.is_empty() { return true }
                         let title = saved.map(|s| store.display_title(&s.source, s.url(), s.title())).unwrap_or(&e.url);
                         title.to_lowercase().contains(q)

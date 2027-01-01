@@ -570,6 +570,42 @@ impl Library {
         self.library_new_total
     }
 
+    pub(crate) fn apply_stat_filter(&mut self, filter: crate::stats::LibraryStatFilter, cx: &mut Context<Self>) {
+        self.close_all_overlays(cx);
+        self.set_updates_page(false);
+        self.reset_filters(cx);
+        self.category = None;
+        self.group_key.clear();
+        let query_text = match filter {
+            crate::stats::LibraryStatFilter::Category(cid) => {
+                self.category = Some(cid);
+                self.group = Group::Categories;
+                String::new()
+            }
+            crate::stats::LibraryStatFilter::Source(src_id) => {
+                self.group = Group::Sources;
+                self.group_key = src_id;
+                String::new()
+            }
+            crate::stats::LibraryStatFilter::Genre(g) => {
+                let escaped = g.replace('"', "\\\"");
+                format!("genre:\"{escaped}\"")
+            }
+            crate::stats::LibraryStatFilter::Status(st) => match st {
+                "Completed" => "status:completed || status:\"publishing finished\"".to_string(),
+                "Ongoing" => "status:ongoing".to_string(),
+                "Hiatus" => "status:hiatus".to_string(),
+                "Canceled" => "status:canceled".to_string(),
+                _ => "status:unknown".to_string(),
+            },
+        };
+        self.query = query_text.to_lowercase();
+        self.search.update(cx, |i, cx| i.set_text(query_text, cx));
+        self.built_view = None;
+        self.relayout = true;
+        cx.notify();
+    }
+
     /// Contextual breadcrumb for the window titlebar (`#02 D`).
     pub fn breadcrumb_label(&self, cx: &App) -> String {
         if self.updates_page {

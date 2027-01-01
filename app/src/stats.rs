@@ -5,9 +5,39 @@ use crate::{fonts, scrollbar::scrollbar, theme, u, ui};
 use gpui::{AppContext, Context, Entity, EventEmitter, FontWeight, InteractiveElement, IntoElement, ParentElement, Render, ScrollHandle, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, rgb};
 use std::collections::{BTreeMap, HashMap};
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LibraryStatFilter {
+    Category(i64),
+    Source(String),
+    Genre(String),
+    Status(&'static str),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RecapRange {
+    Days30,
+    Days90,
+    Year,
+    All,
+}
+
+impl RecapRange {
+    const ALL: [Self; 4] = [Self::Days30, Self::Days90, Self::Year, Self::All];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Days30 => "30d",
+            Self::Days90 => "90d",
+            Self::Year => "Year",
+            Self::All => "All",
+        }
+    }
+}
+
 pub enum StatsEvent {
-    OpenHistory,
-    OpenBrowse,
+    HistoryDay(String),
+    Browse,
+    LibraryFilter(LibraryStatFilter),
 }
 
 impl EventEmitter<StatsEvent> for StatsView {}
@@ -17,9 +47,12 @@ pub struct StatsView {
     registry: Entity<crate::registry::Registry>,
     scroll: ScrollHandle,
     hm_scroll: ScrollHandle,
+    hm_auto_scrolled: bool,
+    hm_last_key: String,
     snapshot: Option<(Summary, bool, i64)>,
     load_error: Option<String>,
     selected_year: Option<String>,
+    recap_range: RecapRange,
     available_years: Vec<String>,
     sessions_cache: Vec<SessionStat>,
     snapshot_gen: u64,
@@ -109,6 +142,7 @@ impl StatsView {
             snapshot: None,
             load_error: None,
             selected_year: None,
+            recap_range: RecapRange::Year,
             available_years: vec![],
             sessions_cache: vec![],
             snapshot_gen: u64::MAX,
@@ -124,6 +158,8 @@ impl StatsView {
             recap_task: None,
             scroll: ScrollHandle::default(),
             hm_scroll: ScrollHandle::default(),
+            hm_auto_scrolled: false,
+            hm_last_key: String::new(),
         }
     }
 }
@@ -132,7 +168,8 @@ impl StatsView {
 pub struct HeatmapWeek {
     pub month_label: &'static str,
     /// 7 slots (Mon..Sun): `None` for future days beyond today.
-    pub cells: Vec<Option<(usize, String, usize)>>,
+    /// Tuple: `(cell_id, date_key_ymd, tooltip, level 0..=4)`.
+    pub cells: Vec<Option<(usize, String, String, usize)>>,
 }
 
 #[derive(Clone, Default, Debug, PartialEq, Eq)]
@@ -151,17 +188,151 @@ pub struct Summary {
     pub year_longest_streak: usize,
     pub status_counts: Vec<(&'static str, usize)>,
     pub category_counts: Vec<(String, usize)>,
+    pub category_filters: Vec<i64>,
     pub top_genres: Vec<(String, usize)>,
     pub top_sources: Vec<(String, usize)>,
+    pub top_source_filters: Vec<String>,
     pub year_top_genre: Option<String>,
     pub year_top_source: Option<String>,
     pub daily_activity: BTreeMap<String, u64>,
+    pub daily_detail: BTreeMap<String, (u64, u64, u64)>,
     pub heatmap_weeks: Vec<HeatmapWeek>,
+    pub heatmap_is_past_year: bool,
     pub year_pages: u64,
     pub year_chapters: u64,
     pub year_seconds: u64,
     pub year_days: usize,
     pub year_label: String,
+}
+
+struct RecapStats {
+    heading: String,
+    subtitle: String,
+    range_label: String,
+    chapters_label: String,
+    pages: u64,
+    chapters: u64,
+    seconds: u64,
+    days: usize,
+    longest_streak: usize,
+    top_genre: Option<String>,
+    top_source: Option<String>,
+}
+
+fn plural(n: u64, singular: &'static str, plural: &'static str) -> &'static str {
+    if n == 1 { singular } else { plural }
+}
+
+fn format_day_tooltip(date_key: &str, chapters: u64, pages: u64, date_fmt: &str, relative: bool) -> String {
+    let day_label = parse_day_number(date_key)
+        .map(|d| crate::time::format_date(d * 86_400_000 + 43_200_000, relative, date_fmt))
+        .unwrap_or_else(|| date_key.to_string());
+    match (chapters, pages) {
+        (0, 0) => format!("{day_label} · no reading logged"),
+        (c, 0) => format!("{day_label} · {} {}", fmt_num(c), plural(c, "chapter", "chapters")),
+        (0, p) => format!("{day_label} · {} {}", fmt_num(p), plural(p, "page", "pages")),
+        (c, p) => format!(
+            "{day_label} · {} {} · {} {}",
+            fmt_num(c),
+            plural(c, "chapter", "chapters"),
+            fmt_num(p),
+            plural(p, "page", "pages")
+        ),
+    }
+}
+
+fn compute_recap(store: &Store, sessions: &[SessionStat], today_ms: i64, range: RecapRange, year_label: &str) -> RecapStats {
+    let today_day = crate::time::local_day(today_ms);
+    let today = crate::time::ymd_utc(today_day * 86_400_000);
+    let cutoff = match range {
+        RecapRange::Days30 => Some(day_key_from_local(today_day, 29)),
+        RecapRange::Days90 => Some(day_key_from_local(today_day, 89)),
+        RecapRange::Year | RecapRange::All => None,
+    };
+    let year_prefix = format!("{year_label}-");
+    let mut pages = 0u64;
+    let mut chapters = 0u64;
+    let mut seconds = 0u64;
+    let mut days_set = std::collections::HashSet::new();
+    let mut genres: HashMap<String, (String, u64)> = HashMap::new();
+    let mut sources: HashMap<String, (String, u64)> = HashMap::new();
+    for st in sessions {
+        let in_range = match range {
+            RecapRange::Year => st.day.starts_with(&year_prefix),
+            RecapRange::All => true,
+            RecapRange::Days30 | RecapRange::Days90 => cutoff.as_deref().is_some_and(|c| st.day.as_str() >= c && st.day.as_str() <= today.as_str()),
+        };
+        if !in_range {
+            continue;
+        }
+        let Some((src, url)) = st.series_key.split_once('\u{1}') else { continue };
+        let series = store.get(src, url);
+        let visible = match series {
+            Some(s) => store.is_visible(crate::store::Area::Library, s, false) && store.is_visible(crate::store::Area::History, s, false),
+            None => !store.hides(crate::store::Area::Library, src) && !store.hides(crate::store::Area::History, src),
+        };
+        if !visible {
+            continue;
+        }
+        pages = pages.saturating_add(st.pages);
+        chapters = chapters.saturating_add(st.chapters);
+        seconds = seconds.saturating_add(st.seconds);
+        days_set.insert(st.day.clone());
+        let src_weight = st.chapters.max(if st.pages > 0 { 1 } else { 0 });
+        if let Some(s) = series {
+            let s_entry = sources.entry(s.source.clone()).or_insert_with(|| (s.source_name.clone(), 0));
+            s_entry.1 = s_entry.1.saturating_add(src_weight);
+            let ov_g = store.override_for(&s.source, s.url()).map(|o| o.genre.trim()).filter(|g| !g.is_empty());
+            let g_list: Vec<String> = if let Some(raw) = ov_g {
+                raw.split(',').map(str::trim).filter(|g| !g.is_empty()).map(str::to_string).collect()
+            } else {
+                match &s.manga["genre"] {
+                    serde_json::Value::Array(arr) => arr.iter().filter_map(|v| v.as_str()).map(str::trim).filter(|g| !g.is_empty()).map(str::to_string).collect(),
+                    serde_json::Value::String(raw) => raw.split(',').map(str::trim).filter(|g| !g.is_empty()).map(str::to_string).collect(),
+                    _ => vec![],
+                }
+            };
+            for g in g_list {
+                let g_entry = genres.entry(g.to_lowercase()).or_insert_with(|| (g, 0));
+                g_entry.1 = g_entry.1.saturating_add(src_weight);
+            }
+        } else if src_weight > 0 {
+            let s_entry = sources.entry(src.to_string()).or_insert_with(|| (src.to_string(), 0));
+            s_entry.1 = s_entry.1.saturating_add(src_weight);
+        }
+    }
+    let days = days_set.len();
+    let day_vec: Vec<String> = days_set.into_iter().collect();
+    let (_, longest_streak) = compute_streaks(&day_vec, &today);
+    let top_genre = genres.into_values().max_by(|a, b| a.1.cmp(&b.1).then_with(|| crate::chapter_num::natural_cmp(&b.0, &a.0))).map(|(g, _)| g);
+    let top_source = sources.into_values().max_by(|a, b| a.1.cmp(&b.1).then_with(|| crate::chapter_num::natural_cmp(&b.0, &a.0))).map(|(s, _)| s);
+    let (heading, subtitle, range_label, chapters_label) = match range {
+        RecapRange::Days30 => (
+            "LAST 30 DAYS".into(),
+            "A snapshot of the past 30 days.".into(),
+            "last 30 days".into(),
+            format!("{} in 30d", plural(chapters, "chapter", "chapters")),
+        ),
+        RecapRange::Days90 => (
+            "LAST 90 DAYS".into(),
+            "A snapshot of the past 90 days.".into(),
+            "last 90 days".into(),
+            format!("{} in 90d", plural(chapters, "chapter", "chapters")),
+        ),
+        RecapRange::Year => (
+            format!("{year_label} YEAR IN REVIEW"),
+            "A shareable recap of your reading year.".into(),
+            year_label.to_string(),
+            format!("{} in {year_label}", plural(chapters, "chapter", "chapters")),
+        ),
+        RecapRange::All => (
+            "ALL-TIME RECAP".into(),
+            "A shareable recap across all logged sessions.".into(),
+            "all time".into(),
+            format!("{} logged", plural(chapters, "chapter", "chapters")),
+        ),
+    };
+    RecapStats { heading, subtitle, range_label, chapters_label, pages, chapters, seconds, days, longest_streak, top_genre, top_source }
 }
 
 fn heatmap_level(val: u64, max_day: u64) -> usize {
@@ -389,15 +560,17 @@ pub fn summarize_for_year(store: &Store, sessions: &[SessionStat], today_ms: i64
         src_entry.1 += 1;
     }
 
-    let mut category_counts: Vec<(String, usize)> = cats
+    let mut cat_pairs: Vec<(i64, String, usize)> = cats
         .into_iter()
         .filter_map(|c| {
             let n = cat_map.get(&c.id).copied().unwrap_or(0);
-            (n > 0).then_some((c.name, n))
+            (n > 0).then_some((c.id, c.name, n))
         })
         .collect();
-    category_counts.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| crate::chapter_num::natural_cmp(&a.0, &b.0)));
-    category_counts.truncate(8);
+    cat_pairs.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| crate::chapter_num::natural_cmp(&a.1, &b.1)));
+    cat_pairs.truncate(8);
+    let category_filters: Vec<i64> = cat_pairs.iter().map(|(id, _, _)| *id).collect();
+    let category_counts: Vec<(String, usize)> = cat_pairs.into_iter().map(|(_, name, n)| (name, n)).collect();
 
     let today_day = crate::time::local_day(today_ms);
     let today = crate::time::ymd_utc(today_day * 86_400_000);
@@ -416,6 +589,7 @@ pub fn summarize_for_year(store: &Store, sessions: &[SessionStat], today_ms: i64
     let mut year_genres: HashMap<String, (String, u64)> = HashMap::new();
     let mut year_sources: HashMap<String, (String, u64)> = HashMap::new();
     let mut daily_activity: BTreeMap<String, u64> = BTreeMap::new();
+    let mut daily_detail: BTreeMap<String, (u64, u64, u64)> = BTreeMap::new();
     for st in sessions {
         let Some((src, url)) = st.series_key.split_once('\u{1}') else {
             continue;
@@ -469,6 +643,10 @@ pub fn summarize_for_year(store: &Store, sessions: &[SessionStat], today_ms: i64
         let act = st.pages.max(st.chapters.saturating_mul(10)).max(1);
         let entry = daily_activity.entry(st.day.clone()).or_insert(0);
         *entry = entry.saturating_add(act);
+        let det = daily_detail.entry(st.day.clone()).or_insert((0, 0, 0));
+        det.0 = det.0.saturating_add(st.chapters);
+        det.1 = det.1.saturating_add(st.pages);
+        det.2 = det.2.saturating_add(st.seconds);
     }
     let year_days = year_days_set.len();
 
@@ -477,13 +655,26 @@ pub fn summarize_for_year(store: &Store, sessions: &[SessionStat], today_ms: i64
     let year_day_vec: Vec<String> = year_days_set.into_iter().collect();
     let (_, year_longest_streak) = compute_streaks(&year_day_vec, &today);
 
-    let today_dow = weekday_mon0(&today).unwrap_or(0);
-    let weeks = 32usize;
-    let oldest_offset = ((weeks - 1) as i64) * 7 + today_dow;
-    let oldest_key = day_key_from_local(today_day, oldest_offset);
-    // Scale heatmap levels against the visible 32-week window so an old spike doesn't flatten recent weeks.
+    let current_year_str = today.get(0..4).unwrap_or("");
+    let heatmap_is_past_year = year_label != current_year_str && year_label.len() == 4;
+    let anchor_day = if heatmap_is_past_year
+        && let Ok(yr) = year_label.parse::<i64>()
+    {
+        crate::time::days_from_civil(yr, 12, 31).min(today_day)
+    } else {
+        today_day
+    };
+    let anchor_ymd = crate::time::ymd_utc(anchor_day * 86_400_000);
+    let anchor_dow = weekday_mon0(&anchor_ymd).unwrap_or(0);
+    let weeks = 52usize;
+    let oldest_offset = ((weeks - 1) as i64) * 7 + anchor_dow;
+    let oldest_key = day_key_from_local(anchor_day, oldest_offset);
+    let prefs = store.prefs();
+    let rel_ts = prefs.use_relative_timestamps();
+    let date_fmt = prefs.date_format.clone();
+    // Scale heatmap levels against the visible 52-week window so an old spike doesn't flatten recent weeks.
     let max_day = daily_activity
-        .range(oldest_key..=today)
+        .range(oldest_key..=anchor_ymd.clone())
         .map(|(_, &v)| v)
         .max()
         .unwrap_or(1)
@@ -491,12 +682,12 @@ pub fn summarize_for_year(store: &Store, sessions: &[SessionStat], today_ms: i64
     let mut heatmap_weeks = Vec::with_capacity(weeks);
     let mut last_month = "";
     for w in (0..weeks).rev() {
-        let mon_offset = (w as i64) * 7 + today_dow;
+        let mon_offset = (w as i64) * 7 + anchor_dow;
         let next_mon_starts_month = w > 0 && {
-            let next_mon_offset = ((w - 1) as i64) * 7 + today_dow;
+            let next_mon_offset = ((w - 1) as i64) * 7 + anchor_dow;
             (0..7i64).any(|d| {
                 let off = next_mon_offset - d;
-                off >= 0 && day_key_from_local(today_day, off).ends_with("-01")
+                off >= 0 && day_key_from_local(anchor_day, off).ends_with("-01")
             })
         };
         let mut week_month = "";
@@ -507,7 +698,7 @@ pub fn summarize_for_year(store: &Store, sessions: &[SessionStat], today_ms: i64
                 cells.push(None);
                 continue;
             }
-            let key = day_key_from_local(today_day, days_ago);
+            let key = day_key_from_local(anchor_day, days_ago);
             if week_month.is_empty() && ((dow == 0 && !next_mon_starts_month) || key.ends_with("-01")) {
                 let m = month_abbr(&key);
                 if m != last_month {
@@ -515,15 +706,10 @@ pub fn summarize_for_year(store: &Store, sessions: &[SessionStat], today_ms: i64
                 }
             }
             let val = daily_activity.get(&key).copied().unwrap_or(0);
+            let (chs, pgs, _) = daily_detail.get(&key).copied().unwrap_or((0, 0, 0));
             let level = heatmap_level(val, max_day);
-            let tip = if val == 0 {
-                format!("{key} · no reading logged")
-            } else if val == 1 {
-                format!("{key} · 1 chapter/page read")
-            } else {
-                format!("{key} · {} chapters/pages read", fmt_num(val))
-            };
-            cells.push(Some((w * 7 + dow as usize, tip, level)));
+            let tip = format_day_tooltip(&key, chs, pgs, &date_fmt, rel_ts);
+            cells.push(Some((w * 7 + dow as usize, key, tip, level)));
         }
         if !week_month.is_empty() {
             last_month = week_month;
@@ -535,9 +721,11 @@ pub fn summarize_for_year(store: &Store, sessions: &[SessionStat], today_ms: i64
     top_genres.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| crate::chapter_num::natural_cmp(&a.0, &b.0)));
     top_genres.truncate(8);
 
-    let mut top_sources: Vec<(String, usize)> = sources.into_values().collect();
-    top_sources.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| crate::chapter_num::natural_cmp(&a.0, &b.0)));
-    top_sources.truncate(8);
+    let mut src_pairs: Vec<(String, String, usize)> = sources.into_iter().map(|(id, (name, cnt))| (id, name, cnt)).collect();
+    src_pairs.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| crate::chapter_num::natural_cmp(&a.1, &b.1)));
+    src_pairs.truncate(8);
+    let top_source_filters: Vec<String> = src_pairs.iter().map(|(id, _, _)| id.clone()).collect();
+    let top_sources: Vec<(String, usize)> = src_pairs.into_iter().map(|(_, name, cnt)| (name, cnt)).collect();
 
     let year_top_genre = year_genres
         .into_values()
@@ -569,12 +757,16 @@ pub fn summarize_for_year(store: &Store, sessions: &[SessionStat], today_ms: i64
             ("Unknown", status_map[4]),
         ],
         category_counts,
+        category_filters,
         top_genres,
         top_sources,
+        top_source_filters,
         year_top_genre,
         year_top_source,
         daily_activity,
+        daily_detail,
         heatmap_weeks,
+        heatmap_is_past_year,
         year_pages,
         year_chapters,
         year_seconds,
@@ -609,7 +801,7 @@ fn recap_metric(id: &'static str, value: String, label: String, show_tip: bool) 
     };
     div()
         .flex_1()
-        .min_w(u(140.))
+        .min_w_0()
         .max_w_full()
         .flex()
         .flex_col()
@@ -628,9 +820,14 @@ fn recap_metric(id: &'static str, value: String, label: String, show_tip: bool) 
         )
 }
 
-fn bar_section(title: &'static str, items: Vec<(String, usize)>, color: u32) -> gpui::Div {
+fn bar_section(
+    title: &'static str,
+    items: Vec<(String, usize, Option<LibraryStatFilter>)>,
+    color: u32,
+    cx: &mut Context<StatsView>,
+) -> gpui::Div {
     let r = crate::design::resolved();
-    let max_v = items.iter().map(|(_, v)| *v).max().unwrap_or(1).max(1);
+    let max_v = items.iter().map(|(_, v, _)| *v).max().unwrap_or(1).max(1);
     let mut box_ = ui::apply_surface_rim(
         div()
             .flex_1()
@@ -646,46 +843,54 @@ fn bar_section(title: &'static str, items: Vec<(String, usize)>, color: u32) -> 
         &r,
         r.radii.card,
     );
-    if items.iter().all(|(_, v)| *v == 0) {
+    if items.iter().all(|(_, v, _)| *v == 0) {
         return box_.child(div().text_size(u(13.)).text_color(rgb(theme::muted())).child("No data yet."));
     }
-    for (idx, (name, count)) in items.into_iter().filter(|(_, v)| *v > 0).enumerate() {
+    for (idx, (name, count, filter_opt)) in items.into_iter().filter(|(_, v, _)| *v > 0).enumerate() {
         let pct = (count as f32 / max_v as f32).clamp(0.03, 1.0);
-        let tip = name.clone();
-        box_ = box_.child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(u(4.))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(u(8.))
-                        .text_size(u(13.))
-                        .child(
-                            div()
-                                .id(gpui::SharedString::from(format!("stats-bar-{title}-{idx}")))
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_color(rgb(theme::body()))
-                                .tooltip(move |_, cx| cx.new(|_| crate::Tip(tip.clone().into())).into())
-                                .child(name),
-                        )
-                        .child(div().flex_none().font_family(fonts::mono()).text_size(u(11.5)).text_color(rgb(theme::muted())).child(count.to_string())),
-                )
-                .child(
-                    div()
-                        .w_full()
-                        .h(u(6.))
-                        .rounded(u(r.radii.pill))
-                        .bg(rgb(theme::hover()))
-                        .overflow_hidden()
-                        .child(div().h_full().w(gpui::relative(pct)).rounded(u(r.radii.pill)).bg(rgb(color))),
-                ),
-        );
+        let tip = if filter_opt.is_some() { format!("{name} — click to filter Library") } else { name.clone() };
+        let row = div()
+            .id(gpui::SharedString::from(format!("stats-bar-{title}-{idx}")))
+            .mx(u(-4.))
+            .px(u(4.))
+            .py(u(2.))
+            .rounded(u(r.radii.btn))
+            .flex()
+            .flex_col()
+            .gap(u(4.))
+            .when_some(filter_opt, |d, flt| {
+                d.cursor_pointer()
+                    .hover(|s| s.bg(rgb(theme::hover())))
+                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(StatsEvent::LibraryFilter(flt.clone()))))
+            })
+            .tooltip(move |_, cx| cx.new(|_| crate::Tip(tip.clone().into())).into())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(u(8.))
+                    .text_size(u(13.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(rgb(theme::body()))
+                            .child(name),
+                    )
+                    .child(div().flex_none().font_family(fonts::mono()).text_size(u(11.5)).text_color(rgb(theme::muted())).child(count.to_string())),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .h(u(6.))
+                    .rounded(u(r.radii.pill))
+                    .bg(rgb(theme::hover()))
+                    .overflow_hidden()
+                    .child(div().h_full().w(gpui::relative(pct)).rounded(u(r.radii.pill)).bg(rgb(color))),
+            );
+        box_ = box_.child(row);
     }
     box_
 }
@@ -856,68 +1061,78 @@ impl Render for StatsView {
             ),
             None => ("…".into(), "scanning disk".into()),
         };
-        let top_genre = summary.year_top_genre.clone().unwrap_or_else(|| "—".into());
-        let top_source = summary.year_top_source.clone().unwrap_or_else(|| "—".into());
+        let recap = compute_recap(self.store.read(cx), &self.sessions_cache, now, self.recap_range, &summary.year_label);
+        let top_genre = recap.top_genre.clone().unwrap_or_else(|| "—".into());
+        let top_source = recap.top_source.clone().unwrap_or_else(|| "—".into());
+        let active_days_label = format!("{} active {}", recap.days, plural(recap.days as u64, "day", "days"));
         let recap_text = format!(
-            "{} {} Year in Review\n• Library: {} series ({} completed)\n• Chapters read: {} ({} in {})\n• Pages read: {} ({} in {})\n• Time read in {}: {} ({} active days)\n• Longest streak in {}: {}d\n• Top genre in {}: {}\n• Top source in {}: {}",
+            "{} {} Recap\n· Library: {} series ({} completed)\n· Chapters read: {} ({} in {})\n· Pages read: {} ({} in {})\n· Time read ({}): {} ({})\n· Longest streak ({}): {}d\n· Top genre ({}): {}\n· Top source ({}): {}",
             crate::ui::APP_NAME,
-            summary.year_label,
+            recap.range_label,
             fmt_num(summary.series_count as u64),
             fmt_num(summary.completed_series as u64),
             fmt_num(summary.total_chapters_read as u64),
-            fmt_num(summary.year_chapters),
-            summary.year_label,
+            fmt_num(recap.chapters),
+            recap.range_label,
             fmt_num(summary.total_pages_read),
-            fmt_num(summary.year_pages),
-            summary.year_label,
-            summary.year_label,
-            format_duration(summary.year_seconds),
-            summary.year_days,
-            summary.year_label,
-            summary.year_longest_streak,
-            summary.year_label,
+            fmt_num(recap.pages),
+            recap.range_label,
+            recap.range_label,
+            format_duration(recap.seconds),
+            active_days_label,
+            recap.range_label,
+            recap.longest_streak,
+            recap.range_label,
             top_genre,
-            summary.year_label,
+            recap.range_label,
             top_source,
         );
         let content_w = crate::content_width(window) / crate::zoom().max(0.5);
         let kpi_cols = if content_w >= 1180. { 6 } else if content_w >= 540. { 3 } else { 2 };
         let stack_streak = content_w < 820.;
+        let hm_scroll_mode = content_w < 960.;
         let hm_card_inner_w = if stack_streak {
             (content_w - 80. - 36.).max(260.)
         } else {
             (content_w - 80. - 196. - 12. - 36.).max(320.)
         };
         let n_weeks = summary.heatmap_weeks.len().max(1) as f32;
-        let hm_sz = if stack_streak {
-            13.
+        let hm_gap = if hm_scroll_mode || content_w >= 1360. { 3. } else { 2. };
+        let hm_sz = if hm_scroll_mode {
+            12.
         } else {
-            ((hm_card_inner_w - 34. - (n_weeks - 1.) * 4.) / n_weeks).clamp(16., 28.)
+            ((hm_card_inner_w - 34. - (n_weeks - 1.) * hm_gap) / n_weeks).clamp(10.5, 28.)
         };
         let copied = self.recap_copied.is_some();
         let r = crate::design::resolved();
         let sq_r = if r.radius_scale == 0.0 { 0. } else { 2. * r.radius_scale };
-        let mut month_row = div().flex().gap(u(4.)).pl(u(34.));
-        let mut heatmap_cols = div().flex().gap(u(4.));
+        let hm_key = format!("{}-{}", summary.year_label, hm_scroll_mode);
+        if self.hm_last_key != hm_key {
+            self.hm_last_key = hm_key;
+            self.hm_auto_scrolled = false;
+        }
+        let mut month_row = div().flex().gap(u(hm_gap));
+        let mut heatmap_cols = div().flex().gap(u(hm_gap));
         for week in &summary.heatmap_weeks {
             month_row = month_row.child(
                 div()
                     .w(u(hm_sz))
-                    .h(u(12.))
+                    .h(u(13.))
                     .font_family(fonts::mono())
                     .text_size(u(9.5))
                     .whitespace_nowrap()
                     .text_color(rgb(theme::faint()))
                     .child(week.month_label),
             );
-            let mut col = div().flex().flex_col().gap(u(4.));
+            let mut col = div().flex().flex_col().gap(u(hm_gap));
             for slot in &week.cells {
                 match slot {
                     None => {
                         col = col.child(div().size(u(hm_sz)).rounded(u(sq_r)));
                     }
-                    Some((id, tip, level)) => {
+                    Some((id, day_key, tip, level)) => {
                         let tip = tip.clone();
+                        let dk = day_key.clone();
                         col = col.child(
                             div()
                                 .id(("hm", *id))
@@ -927,7 +1142,7 @@ impl Render for StatsView {
                                 .cursor_pointer()
                                 .hover(|s| s.border_1().border_color(rgb(theme::text())))
                                 .tooltip(move |_, cx| cx.new(|_| crate::Tip(tip.clone().into())).into())
-                                .on_click(cx.listener(|_, _, _, cx| cx.emit(StatsEvent::OpenHistory))),
+                                .on_click(cx.listener(move |_, _, _, cx| cx.emit(StatsEvent::HistoryDay(dk.clone())))),
                         );
                     }
                 }
@@ -936,10 +1151,11 @@ impl Render for StatsView {
         }
         let weekday_axis = div()
             .w(u(30.))
+            .pt(u(13. + hm_gap))
             .flex_none()
             .flex()
             .flex_col()
-            .gap(u(4.))
+            .gap(u(hm_gap))
             .font_family(fonts::mono())
             .text_size(u(9.5))
             .text_color(rgb(theme::faint()))
@@ -947,94 +1163,146 @@ impl Render for StatsView {
                 div().h(u(hm_sz)).flex().items_center().child(lbl)
             }));
         let hm_max_x = f32::from(self.hm_scroll.max_offset().x);
+        if hm_scroll_mode && !self.hm_auto_scrolled && hm_max_x > 2. {
+            self.hm_scroll.set_offset(gpui::point(-self.hm_scroll.max_offset().x, gpui::px(0.)));
+            self.hm_auto_scrolled = true;
+        }
         let hm_x = (-f32::from(self.hm_scroll.offset().x)).max(0.);
         let hm_can_left = hm_x > 2.;
         let hm_can_right = hm_max_x > 2. && hm_x < hm_max_x - 2.;
         let hm_left = self.hm_scroll.clone();
         let hm_right = self.hm_scroll.clone();
+        let total_grid_w = (n_weeks * (hm_sz + hm_gap) - hm_gap).max(1.) * crate::zoom();
+        let track_frac = (total_grid_w / (total_grid_w + hm_max_x.max(0.))).clamp(0.12, 1.0);
+        let thumb_start = if hm_max_x > 1. {
+            (hm_x / hm_max_x).clamp(0., 1.) * (1. - track_frac)
+        } else {
+            0.
+        };
         let heatmap = div()
-            .relative()
             .w_full()
             .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(u(4.))
             .child(
                 div()
-                    .id("stats-heatmap")
-                    .track_scroll(&self.hm_scroll)
                     .w_full()
                     .min_w_0()
-                    .pb(u(6.))
                     .flex()
-                    .flex_col()
                     .gap(u(4.))
-                    .overflow_x_scroll()
-                    .restrict_scroll_to_axis()
-                    .on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
-                    .child(month_row)
-                    .child(div().flex().gap(u(4.)).child(weekday_axis).child(heatmap_cols)),
+                    .child(weekday_axis)
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .id("stats-heatmap")
+                                    .track_scroll(&self.hm_scroll)
+                                    .w_full()
+                                    .min_w_0()
+                                    .pb(u(4.))
+                                    .flex()
+                                    .flex_col()
+                                    .gap(u(hm_gap))
+                                    .overflow_x_scroll()
+                                    .restrict_scroll_to_axis()
+                                    .on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
+                                    .child(month_row)
+                                    .child(heatmap_cols),
+                            )
+                            .when(hm_can_left, |d| {
+                                d.child(
+                                    div()
+                                        .id("stats-hm-left")
+                                        .absolute()
+                                        .left_0()
+                                        .top_0()
+                                        .bottom(u(4.))
+                                        .w(u(22.))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .bg(gpui::linear_gradient(
+                                            90.,
+                                            gpui::linear_color_stop(rgb(theme::surface()), 0.55),
+                                            gpui::linear_color_stop(theme::with_alpha(theme::surface(), 0x00), 1.),
+                                        ))
+                                        .cursor_pointer()
+                                        .child(
+                                            gpui::svg()
+                                                .path("icons/chevron.svg")
+                                                .size(u(12.))
+                                                .text_color(rgb(theme::text()))
+                                                .with_transformation(gpui::Transformation::rotate(gpui::radians(std::f32::consts::FRAC_PI_2))),
+                                        )
+                                        .on_click(cx.listener(move |_, _, _, cx| {
+                                            let cur = hm_left.offset();
+                                            hm_left.set_offset(gpui::point((cur.x + u(180.)).min(gpui::px(0.)), cur.y));
+                                            cx.notify();
+                                        })),
+                                )
+                            })
+                            .when(hm_can_right, |d| {
+                                d.child(
+                                    div()
+                                        .id("stats-hm-right")
+                                        .absolute()
+                                        .right_0()
+                                        .top_0()
+                                        .bottom(u(4.))
+                                        .w(u(22.))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .bg(gpui::linear_gradient(
+                                            90.,
+                                            gpui::linear_color_stop(theme::with_alpha(theme::surface(), 0x00), 0.),
+                                            gpui::linear_color_stop(rgb(theme::surface()), 0.55),
+                                        ))
+                                        .cursor_pointer()
+                                        .child(
+                                            gpui::svg()
+                                                .path("icons/chevron.svg")
+                                                .size(u(12.))
+                                                .text_color(rgb(theme::text()))
+                                                .with_transformation(gpui::Transformation::rotate(gpui::radians(-std::f32::consts::FRAC_PI_2))),
+                                        )
+                                        .on_click(cx.listener(move |_, _, _, cx| {
+                                            let cur = hm_right.offset();
+                                            let mx = hm_right.max_offset().x;
+                                            hm_right.set_offset(gpui::point((cur.x - u(180.)).max(-mx), cur.y));
+                                            cx.notify();
+                                        })),
+                                )
+                            }),
+                    ),
             )
-            .when(hm_can_left, |d| {
+            .when(hm_max_x > 2., |d| {
                 d.child(
                     div()
-                        .id("stats-hm-left")
-                        .absolute()
-                        .left_0()
-                        .top_0()
-                        .bottom(u(6.))
-                        .w(u(24.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .bg(gpui::linear_gradient(
-                            90.,
-                            gpui::linear_color_stop(rgb(theme::surface()), 0.5),
-                            gpui::linear_color_stop(theme::with_alpha(theme::surface(), 0x00), 1.),
-                        ))
-                        .cursor_pointer()
+                        .pl(u(34.))
+                        .w_full()
                         .child(
-                            gpui::svg()
-                                .path("icons/chevron.svg")
-                                .size(u(12.))
-                                .text_color(rgb(theme::text()))
-                                .with_transformation(gpui::Transformation::rotate(gpui::radians(std::f32::consts::FRAC_PI_2))),
-                        )
-                        .on_click(cx.listener(move |_, _, _, cx| {
-                            let cur = hm_left.offset();
-                            hm_left.set_offset(gpui::point((cur.x + u(180.)).min(gpui::px(0.)), cur.y));
-                            cx.notify();
-                        })),
-                )
-            })
-            .when(hm_can_right, |d| {
-                d.child(
-                    div()
-                        .id("stats-hm-right")
-                        .absolute()
-                        .right_0()
-                        .top_0()
-                        .bottom(u(6.))
-                        .w(u(24.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .bg(gpui::linear_gradient(
-                            90.,
-                            gpui::linear_color_stop(theme::with_alpha(theme::surface(), 0x00), 0.),
-                            gpui::linear_color_stop(rgb(theme::surface()), 0.5),
-                        ))
-                        .cursor_pointer()
-                        .child(
-                            gpui::svg()
-                                .path("icons/chevron.svg")
-                                .size(u(12.))
-                                .text_color(rgb(theme::text()))
-                                .with_transformation(gpui::Transformation::rotate(gpui::radians(-std::f32::consts::FRAC_PI_2))),
-                        )
-                        .on_click(cx.listener(move |_, _, _, cx| {
-                            let cur = hm_right.offset();
-                            let mx = hm_right.max_offset().x;
-                            hm_right.set_offset(gpui::point((cur.x - u(180.)).max(-mx), cur.y));
-                            cx.notify();
-                        })),
+                            div()
+                                .relative()
+                                .w_full()
+                                .h(gpui::px(4.))
+                                .rounded(u(r.radii.pill))
+                                .bg(theme::with_alpha(theme::text(), 0x10))
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .top_0()
+                                        .bottom_0()
+                                        .left(gpui::relative(thumb_start))
+                                        .w(gpui::relative(track_frac))
+                                        .rounded(u(r.radii.pill))
+                                        .bg(theme::with_alpha(theme::text(), 0x38)),
+                                ),
+                        ),
                 )
             });
 
@@ -1047,7 +1315,7 @@ impl Render for StatsView {
         let load_err = self.load_error.clone();
         let incognito = self.store.read(cx).prefs().incognito;
         let subtitle = if incognito {
-            "local reading insights • incognito pauses tracking"
+            "local reading insights · incognito pauses tracking"
         } else {
             "local reading insights"
         };
@@ -1067,15 +1335,15 @@ impl Render for StatsView {
                     "Add series to your library and read chapters to track streaks, genres, and your yearly recap.",
                     Some(
                         ui::action_button("stats-empty-browse", "Browse", ui::ButtonTone::Primary)
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(StatsEvent::OpenBrowse)))
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(StatsEvent::Browse)))
                             .into_any_element(),
                     ),
                 ));
         }
         // Attach the yearly delta strictly to PAGES READ so the subset can never exceed its parent KPI total.
-        let year_delta = (summary.year_pages > 0).then(|| {
+        let year_delta = (recap.pages > 0 && self.recap_range != RecapRange::All).then(|| {
             (
-                gpui::SharedString::from(format!("+{} in {}", fmt_num(summary.year_pages), summary.year_label)),
+                gpui::SharedString::from(format!("+{} in {}", fmt_num(recap.pages), recap.range_label)),
                 ui::StatusTone::Ok,
             )
         });
@@ -1085,7 +1353,13 @@ impl Render for StatsView {
             Some(n) => format!("{} caught up · {:.1}/10 avg", fmt_num(summary.completed_series as u64), n as f32 / 10.),
             None => format!("{} caught up", fmt_num(summary.completed_series as u64)),
         };
-        let can_copy_recap = summary.year_days > 0 || summary.year_pages > 0 || summary.year_chapters > 0;
+        let can_copy_recap = recap.days > 0 || recap.pages > 0 || recap.chapters > 0;
+        let recap_range_cur = self.recap_range;
+        let hm_heading = if summary.heatmap_is_past_year {
+            format!("ACTIVITY · {}", summary.year_label)
+        } else {
+            "ACTIVITY · LAST 52 WEEKS".to_string()
+        };
         let years_list = self.available_years.clone();
         let year_idx = years_list.iter().position(|y| y == &summary.year_label).unwrap_or(0);
         let can_prev_year = year_idx > 0;
@@ -1161,8 +1435,8 @@ impl Render for StatsView {
                                                     .flex_wrap()
                                                     .items_center()
                                                     .gap(u(6.))
-                                                    .child(ui::section_label(format!("{} YEAR IN REVIEW", summary.year_label), None))
-                                                    .when(years_list.len() > 1, |d| {
+                                                    .child(ui::section_label(recap.heading.clone(), None))
+                                                    .when(recap_range_cur == RecapRange::Year && years_list.len() > 1, |d| {
                                                         let prev_col = if can_prev_year { theme::muted() } else { theme::faint() };
                                                         let next_col = if can_next_year { theme::muted() } else { theme::faint() };
                                                         d.child(
@@ -1235,52 +1509,86 @@ impl Render for StatsView {
                                                     .truncate()
                                                     .text_size(u(13.))
                                                     .text_color(rgb(theme::muted()))
-                                                    .tooltip(|_, cx| cx.new(|_| crate::Tip("A shareable recap of your reading year.".into())).into())
-                                                    .child("A shareable recap of your reading year."),
+                                                    .tooltip({
+                                                        let sub = recap.subtitle.clone();
+                                                        move |_, cx| cx.new(|_| crate::Tip(sub.clone().into())).into()
+                                                    })
+                                                    .child(recap.subtitle.clone()),
                                             ),
                                     )
                                     .child(
-                                        ui::action_button(
-                                            "stats-copy-recap",
-                                            if copied { "Copied" } else { "Copy recap" },
-                                            if copied { ui::ButtonTone::Primary } else { ui::ButtonTone::Secondary },
-                                        )
-                                        .when(!can_copy_recap, |b| b.opacity(0.45).cursor_default())
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            if !can_copy_recap {
-                                                return;
-                                            }
-                                            cx.write_clipboard(gpui::ClipboardKind::Standard, gpui::ClipboardItem::new_string(recap_text.clone()));
-                                            let copied_at = std::time::Instant::now();
-                                            this.recap_copied = Some(copied_at);
-                                            this.recap_task = Some(cx.spawn(async move |this, cx| {
-                                                cx.background_executor().timer(std::time::Duration::from_secs(2)).await;
-                                                let _ = this.update(cx, |this, cx| {
-                                                    if this.recap_copied == Some(copied_at) {
-                                                        this.recap_copied = None;
-                                                        this.recap_task = None;
-                                                        cx.notify();
+                                        div()
+                                            .flex()
+                                            .flex_wrap()
+                                            .items_center()
+                                            .gap(u(8.))
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap(u(4.))
+                                                    .children(RecapRange::ALL.into_iter().map(|rg| {
+                                                        ui::filter_chip_compact(
+                                                            gpui::SharedString::from(format!("stats-range-{}", rg.label())),
+                                                            rg.label(),
+                                                            recap_range_cur == rg,
+                                                        )
+                                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                                            this.recap_range = rg;
+                                                            cx.notify();
+                                                        }))
+                                                    })),
+                                            )
+                                            .child(
+                                                ui::action_button(
+                                                    "stats-copy-recap",
+                                                    if copied { "Copied" } else { "Copy recap" },
+                                                    if copied { ui::ButtonTone::Primary } else { ui::ButtonTone::Secondary },
+                                                )
+                                                .when(!can_copy_recap, |b| b.opacity(0.45).cursor_default())
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    if !can_copy_recap {
+                                                        return;
                                                     }
-                                                });
-                                            }));
-                                            cx.notify();
-                                        })),
+                                                    cx.write_clipboard(gpui::ClipboardKind::Standard, gpui::ClipboardItem::new_string(recap_text.clone()));
+                                                    let copied_at = std::time::Instant::now();
+                                                    this.recap_copied = Some(copied_at);
+                                                    this.recap_task = Some(cx.spawn(async move |this, cx| {
+                                                        cx.background_executor().timer(std::time::Duration::from_secs(2)).await;
+                                                        let _ = this.update(cx, |this, cx| {
+                                                            if this.recap_copied == Some(copied_at) {
+                                                                this.recap_copied = None;
+                                                                this.recap_task = None;
+                                                                cx.notify();
+                                                            }
+                                                        });
+                                                    }));
+                                                    cx.notify();
+                                                })),
+                                            ),
                                     ),
                             )
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .max_w_full()
-                                    .flex()
-                                    .flex_wrap()
-                                    .gap(u(18.))
-                                    .child(recap_metric("stats-recap-ch", fmt_num(summary.year_chapters), format!("chapters in {}", summary.year_label), true))
-                                    .child(recap_metric("stats-recap-pg", fmt_num(summary.year_pages), "pages logged".into(), true))
-                                    .child(recap_metric("stats-recap-time", format_duration(summary.year_seconds), format!("{} active days", summary.year_days), true))
-                                    .child(recap_metric("stats-recap-streak", format!("{}d", summary.year_longest_streak), "longest streak".into(), true))
-                                    .child(recap_metric("stats-recap-genre", top_genre, "top genre".into(), true))
-                                    .child(recap_metric("stats-recap-source", top_source, "top source".into(), true)),
-                            ),
+                            .child({
+                                let metrics = [
+                                    recap_metric("stats-recap-ch", fmt_num(recap.chapters), recap.chapters_label, true),
+                                    recap_metric("stats-recap-pg", fmt_num(recap.pages), "pages logged".into(), true),
+                                    recap_metric("stats-recap-time", format_duration(recap.seconds), active_days_label, true),
+                                    recap_metric("stats-recap-streak", format!("{}d", recap.longest_streak), "longest streak".into(), true),
+                                    recap_metric("stats-recap-genre", top_genre, "top genre".into(), true),
+                                    recap_metric("stats-recap-source", top_source, "top source".into(), true),
+                                ];
+                                let row_len = kpi_cols.max(1);
+                                let mut grid = div().w_full().min_w_0().flex().flex_col().gap(u(14.));
+                                let mut it = metrics.into_iter();
+                                loop {
+                                    let chunk: Vec<_> = it.by_ref().take(row_len).collect();
+                                    if chunk.is_empty() {
+                                        break;
+                                    }
+                                    grid = grid.child(div().w_full().min_w_0().flex().gap(u(18.)).children(chunk));
+                                }
+                                grid
+                            }),
                         &r,
                         r.radii.card,
                     ))
@@ -1360,7 +1668,7 @@ impl Render for StatsView {
                                             .items_center()
                                             .justify_between()
                                             .gap(u(8.))
-                                            .child(ui::section_label("ACTIVITY · LAST 32 WEEKS", None))
+                                            .child(ui::section_label(hm_heading, None))
                                             .child(
                                                 div()
                                                     .flex()
@@ -1390,17 +1698,38 @@ impl Render for StatsView {
                             )),
                     )
                     .child({
+                        let status_items = summary
+                            .status_counts
+                            .into_iter()
+                            .map(|(k, v)| (k.to_string(), v, Some(LibraryStatFilter::Status(k))))
+                            .collect();
+                        let cat_items = summary
+                            .category_counts
+                            .into_iter()
+                            .zip(summary.category_filters)
+                            .map(|((name, v), cid)| (name, v, Some(LibraryStatFilter::Category(cid))))
+                            .collect();
+                        let src_items = summary
+                            .top_sources
+                            .into_iter()
+                            .zip(summary.top_source_filters)
+                            .map(|((name, v), sid)| (name, v, Some(LibraryStatFilter::Source(sid))))
+                            .collect();
+                        let genre_items = summary
+                            .top_genres
+                            .into_iter()
+                            .map(|(name, v)| {
+                                let flt = LibraryStatFilter::Genre(name.clone());
+                                (name, v, Some(flt))
+                            })
+                            .collect();
                         let bar_cols: Vec<gpui::Div> = vec![
-                            bar_section(
-                                "STATUS BREAKDOWN",
-                                summary.status_counts.into_iter().map(|(k, v)| (k.to_string(), v)).collect(),
-                                theme::accent(),
-                            ),
-                            bar_section("CATEGORIES", summary.category_counts, theme::info()),
-                            bar_section("TOP SOURCES", summary.top_sources, theme::success()),
-                            bar_section("TOP GENRES", summary.top_genres, theme::warning()),
+                            bar_section("STATUS BREAKDOWN", status_items, theme::accent(), cx),
+                            bar_section("CATEGORIES", cat_items, theme::info(), cx),
+                            bar_section("TOP SOURCES", src_items, theme::success(), cx),
+                            bar_section("TOP GENRES", genre_items, theme::warning(), cx),
                         ];
-                        if content_w >= 1180. {
+                        if content_w >= 1360. {
                             let mut row = div().w_full().flex().gap(u(14.));
                             for b in bar_cols {
                                 row = row.child(b);
@@ -1636,5 +1965,47 @@ fn summarize_excludes_sessions_hidden_only_by_nsfw_history() {
     assert_eq!(sum.total_pages_read, 10);
     assert_eq!(sum.total_seconds, 120);
     assert_eq!(sum.year_pages, 10);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn fifty_two_week_heatmap_tooltips_and_recap_ranges_are_exact() {
+    let dir = std::env::temp_dir().join(format!("kuro-stats-52w-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut store = Store::load(dir.join("library.json"));
+    let mut s_ok = crate::store::Series::new(
+        "src".into(),
+        "Src".into(),
+        serde_json::json!({ "url": "/a", "title": "A", "genre": "Action" }),
+    );
+    s_ok.in_library = true;
+    store.test_setup(vec![], vec![s_ok], |_| {});
+    let sessions = vec![
+        SessionStat { day: "2026-12-28".into(), series_key: "src\u{1}/a".into(), seconds: 300, pages: 44, chapters: 2 },
+        SessionStat { day: "2026-11-15".into(), series_key: "src\u{1}/a".into(), seconds: 120, pages: 10, chapters: 1 },
+        SessionStat { day: "2025-12-30".into(), series_key: "src\u{1}/a".into(), seconds: 600, pages: 80, chapters: 4 },
+    ];
+    let dec_30_2026 = 1_798_588_800_000i64; // 2026-12-30T00:00:00Z
+    let sum = summarize_for_year(&store, &sessions, dec_30_2026, Some("2026"));
+    assert_eq!(sum.heatmap_weeks.len(), 52);
+    assert!(!sum.heatmap_is_past_year);
+    let tip = format_day_tooltip("2026-12-28", 2, 44, "ymd", false);
+    assert!(tip.contains("2 chapters · 44 pages"), "got: {tip}");
+    let tip1 = format_day_tooltip("2026-12-28", 1, 1, "ymd", false);
+    assert!(tip1.contains("1 chapter · 1 page"), "got: {tip1}");
+    let sum_past = summarize_for_year(&store, &sessions, dec_30_2026, Some("2025"));
+    assert_eq!(sum_past.heatmap_weeks.len(), 52);
+    assert!(sum_past.heatmap_is_past_year);
+
+    let r30 = compute_recap(&store, &sessions, dec_30_2026, RecapRange::Days30, "2026");
+    let r90 = compute_recap(&store, &sessions, dec_30_2026, RecapRange::Days90, "2026");
+    let ry = compute_recap(&store, &sessions, dec_30_2026, RecapRange::Year, "2026");
+    let rall = compute_recap(&store, &sessions, dec_30_2026, RecapRange::All, "2026");
+    assert_eq!((r30.chapters, r30.pages, r30.days), (2, 44, 1));
+    assert_eq!((r90.chapters, r90.pages, r90.days), (3, 54, 2));
+    assert_eq!((ry.chapters, ry.pages, ry.days), (3, 54, 2));
+    assert_eq!((rall.chapters, rall.pages, rall.days), (7, 134, 3));
+    assert_eq!(plural(1, "day", "days"), "day");
+    assert_eq!(plural(2, "day", "days"), "days");
     let _ = std::fs::remove_dir_all(&dir);
 }

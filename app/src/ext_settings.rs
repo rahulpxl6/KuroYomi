@@ -490,16 +490,15 @@ impl ExtSettings {
                 let max_v = p["max"].as_i64().unwrap_or(100).max(min_v);
                 let step = p["increment"].as_i64().unwrap_or(1).max(1);
                 let cur = p["value"].as_i64().unwrap_or(min_v).clamp(min_v, max_v);
-                let frac = if max_v > min_v {
-                    ((cur - min_v) as f32 / (max_v - min_v) as f32).clamp(0., 1.)
-                } else {
-                    0.
-                };
                 let k_dec = key.clone();
                 let k_inc = key.clone();
+                let k_drag = key.clone();
+                let sid = self.sources.get(self.picked).map(|s| s.id.as_str()).unwrap_or("shared");
+                let entity = cx.entity();
                 div()
                     .w_full()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .gap(u(8.))
                     .child(
@@ -512,7 +511,28 @@ impl ExtSettings {
                                 }))
                             }),
                     )
-                    .child(div().flex_1().min_w(u(60.)).child(ui::progress_bar(frac, theme::accent())))
+                    .child(ui::range_slider(
+                        SharedString::from(format!("sb-drag-{sid}-{key}")),
+                        cur as f32,
+                        min_v as f32,
+                        max_v as f32,
+                        step as f32,
+                        180.,
+                        move |next, _, cx| {
+                            let next_i = next.round() as i64;
+                            entity.update(cx, |this, cx| {
+                                let live_cur = this
+                                    .prefs
+                                    .iter()
+                                    .find(|p| p["key"].as_str() == Some(k_drag.as_str()))
+                                    .and_then(|p| p["value"].as_i64())
+                                    .unwrap_or(cur);
+                                if next_i != live_cur {
+                                    this.set(&k_drag, json!(next_i), cx);
+                                }
+                            });
+                        },
+                    ))
                     .child(
                         ui::action_button_compact(SharedString::from(format!("sb-inc-{key}")), "", ui::ButtonTone::Secondary)
                             .child(ui::plus_icon(10., theme::body()))
@@ -720,7 +740,7 @@ impl Render for ExtSettings {
                 .gap_3()
                 .pb(u(8.))
                 .child(div().text_size(u(13.)).text_color(rgb(theme::muted())).child(format!("Show {lang_lbl} in Browse")))
-                .child(chip("in-browse", if on { "on" } else { "off" }, on).on_click(cx.listener(move |this, _, _, cx| {
+                .child(ui::toggle_switch("in-browse", on, None).on_click(cx.listener(move |this, _, _, cx| {
                     let mut langs = this.shown.clone();
                     if on {
                         langs.retain(|x| *x != lang);
@@ -740,20 +760,14 @@ impl Render for ExtSettings {
         let panel = ui::drawer_shell("ext-settings", 460.)
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(gpui::MouseButton::Right, |_, _, cx| cx.stop_propagation())
-            .child(
-                div()
-                    .px(u(24.))
-                    .pt(u(24.))
-                    .pb(u(12.))
-                    .when(crate::design::resolved().edge_style != crate::design::EdgeStyle::SolidFill, |d| {
-                        d.border_b_1().border_color(rgb(theme::rule()))
-                    })
-                    .flex()
-                    .items_center()
-                    .gap(u(8.))
-                    .child(div().flex_1().min_w_0().truncate().text_size(u(17.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(theme::text())).child(format!("{name} settings")))
-                    .child(ui::action_button_compact("ext-settings-close", "Close", ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| this.close_with_flush(cx)))),
-            )
+            .child(ui::modal_header(
+                format!("{name} settings"),
+                "ext-settings-close",
+                {
+                    let ent = cx.entity();
+                    move |_, _, cx| ent.update(cx, |this, cx| this.close_with_flush(cx))
+                },
+            ))
             .when(!self.note.is_empty(), |d| {
                 d.child(div().px(u(24.)).pt(u(10.)).pb(u(6.)).text_size(u(12.5)).text_color(rgb(theme::muted())).child(self.note.clone()))
             })

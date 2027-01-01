@@ -111,6 +111,11 @@ fn format_iso_date(iso: &str, fmt: &str) -> String {
     }
 }
 
+/// Formats a Unix millisecond timestamp as a UTC civil date (e.g. tracker start/finish dates) honoring `fmt`.
+pub fn format_date_utc(ms: i64, fmt: &str) -> String {
+    format_iso_date(&ymd_utc(ms), if fmt.is_empty() { "short" } else { fmt })
+}
+
 /// Formats a Unix millisecond timestamp in local time, respecting relative-timestamp and date-format prefs.
 pub fn format_date(ms: i64, relative: bool, fmt: &str) -> String {
     if relative {

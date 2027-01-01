@@ -19,10 +19,13 @@ pub enum TrackingEvent {
     OpenSettings,
 }
 
-/// Formats a UTC epoch-ms tracker date as a short PDF-style label (`Jan 26`, or `Jan 26 '25` for older years).
-fn short_date_label(ms: i64) -> String {
+/// Formats a UTC epoch-ms tracker date respecting `prefs.date_format` (`""` uses short `Jan 26` / `Jan 26 '25`).
+fn short_date_label_fmt(ms: i64, date_fmt: &str) -> String {
     if ms <= 0 {
         return String::new();
+    }
+    if !date_fmt.is_empty() {
+        return crate::time::format_date_utc(ms, date_fmt);
     }
     let ymd = crate::time::ymd_utc(ms);
     let mut parts = ymd.split('-');
@@ -42,16 +45,21 @@ fn short_date_label(ms: i64) -> String {
     }
 }
 
+#[cfg(test)]
+fn short_date_label(ms: i64) -> String {
+    short_date_label_fmt(ms, "")
+}
+
 /// Builds the concise inline metadata summary shown on `#21 D` (`Jan 26 · Reread 1× · Note`).
-fn metadata_summary(t: &Track, extra: Option<&TrackExtra>, include_note_preview: bool) -> String {
+fn metadata_summary_fmt(t: &Track, extra: Option<&TrackExtra>, include_note_preview: bool, date_fmt: &str) -> String {
     let mut parts: Vec<String> = Vec::new();
     if track::caps(t.tracker).dates {
         if t.started > 0 && t.finished > 0 {
-            parts.push(format!("{}–{}", short_date_label(t.started), short_date_label(t.finished)));
+            parts.push(format!("{}–{}", short_date_label_fmt(t.started, date_fmt), short_date_label_fmt(t.finished, date_fmt)));
         } else if t.started > 0 {
-            parts.push(short_date_label(t.started));
+            parts.push(short_date_label_fmt(t.started, date_fmt));
         } else if t.finished > 0 {
-            parts.push(format!("Done {}", short_date_label(t.finished)));
+            parts.push(format!("Done {}", short_date_label_fmt(t.finished, date_fmt)));
         }
     }
     if let Some(rr) = extra.and_then(|e| e.rereads).filter(|&n| n > 0) {
@@ -67,6 +75,17 @@ fn metadata_summary(t: &Track, extra: Option<&TrackExtra>, include_note_preview:
         }
     }
     parts.join(" · ")
+}
+
+#[cfg(test)]
+fn metadata_summary(t: &Track, extra: Option<&TrackExtra>, include_note_preview: bool) -> String {
+    metadata_summary_fmt(t, extra, include_note_preview, "")
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TrackerPopover {
+    Status,
+    Score,
 }
 
 pub struct Tracking {
@@ -87,8 +106,10 @@ pub struct Tracking {
     expanded: HashSet<i64>,
     editing_chapter: Option<i64>,
     confirm_delete: Option<i64>,
+    confirm_delete_task: Option<gpui::Task<()>>,
     confirm_unlink: Option<i64>,
     confirm_unlink_task: Option<gpui::Task<()>>,
+    open_popover: Option<(i64, TrackerPopover)>,
     deleting: Option<i64>,
     delete_gen: u64,
     signed_out_expanded: bool,
@@ -179,8 +200,10 @@ impl Tracking {
             expanded: HashSet::new(),
             editing_chapter: None,
             confirm_delete: None,
+            confirm_delete_task: None,
             confirm_unlink: None,
             confirm_unlink_task: None,
+            open_popover: None,
             deleting: None,
             delete_gen: 0,
             signed_out_expanded: false,
@@ -251,8 +274,10 @@ impl Tracking {
         self.finished_inputs.remove(&tracker);
         self.editing_chapter = None;
         self.confirm_delete = None;
+        self.confirm_delete_task = None;
         self.confirm_unlink = None;
         self.confirm_unlink_task = None;
+        self.open_popover = None;
         crate::sync::run(self.store.clone(), cx);
     }
 
@@ -264,7 +289,10 @@ impl Tracking {
     fn search(&mut self, tracker: i64, cx: &mut Context<Self>) {
         let query = self.query.read(cx).text.trim().to_string();
         self.confirm_delete = None;
+        self.confirm_delete_task = None;
         self.confirm_unlink = None;
+        self.confirm_unlink_task = None;
+        self.open_popover = None;
         self.editing_chapter = None;
         self.searching = Some(tracker);
         self.search_query = query.clone();
@@ -538,7 +566,10 @@ impl Tracking {
         let (Some(t), Some(login)) = (self.track(tracker, cx), self.store.read(cx).login(tracker).cloned()) else { return };
         let media_id = t.media_id;
         self.confirm_delete = None;
+        self.confirm_delete_task = None;
         self.confirm_unlink = None;
+        self.confirm_unlink_task = None;
+        self.open_popover = None;
         self.deleting = Some(tracker);
         self.delete_gen = self.delete_gen.wrapping_add(1);
         let dgen = self.delete_gen;
@@ -1011,7 +1042,7 @@ impl Tracking {
                 .flex()
                 .flex_col()
                 .gap(u(6.))
-                .child(label("DATES (YYYY-MM-DD)"))
+                .child(label("DATES"))
                 .child(
                     div()
                         .flex()
@@ -1090,7 +1121,7 @@ impl Tracking {
                                         this.push_extra_patch(tracker, TrackExtraPatch { rereads: Some(next), notes: None }, None, cx);
                                     })),
                             )
-                            .child(div().min_w(u(22.)).text_center().font_family(crate::fonts::mono()).text_size(u(12.)).text_color(rgb(theme::body())).child(format!("{rereads}x")))
+                            .child(div().min_w(u(22.)).text_center().font_family(crate::fonts::mono()).text_size(u(12.)).text_color(rgb(theme::body())).child(format!("{rereads}×")))
                             .child(
                                 ui::action_button_compact(id("rr-more"), "", ui::ButtonTone::Secondary)
                                     .child(ui::plus_icon(10., theme::body()))
@@ -1136,6 +1167,7 @@ impl Tracking {
                     })))
                     .child(ui::action_button_compact(id("del-cancel"), "Cancel", ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
                         this.confirm_delete = None;
+                        this.confirm_delete_task = None;
                         cx.notify();
                     })))
                     .into_any_element()
@@ -1148,7 +1180,20 @@ impl Tracking {
                 .tooltip(|_, cx| cx.new(|_| crate::Tip("Deletes this entry from the tracker website and unlinks it locally.".into())).into())
                 .when(!deleting, |b| {
                     b.on_click(cx.listener(move |this, _, _, cx| {
-                        this.confirm_delete = Some(tracker);
+                        this.confirm_unlink = None;
+                        this.confirm_unlink_task = None;
+                        let stamp = tracker;
+                        this.confirm_delete = Some(stamp);
+                        this.confirm_delete_task = Some(cx.spawn(async move |this, cx| {
+                            cx.background_executor().timer(ui::CONFIRM_FOR).await;
+                            let _ = this.update(cx, |this, cx| {
+                                if this.confirm_delete == Some(stamp) {
+                                    this.confirm_delete = None;
+                                    this.confirm_delete_task = None;
+                                    cx.notify();
+                                }
+                            });
+                        }));
                         cx.notify();
                     }))
                 })
@@ -1308,6 +1353,8 @@ impl Tracking {
             .tooltip(move |_, cx| cx.new(|_| crate::Tip(unlink_tip.clone())).into())
             .on_click(cx.listener(move |this, _, _, cx| {
                 if this.confirm_unlink != Some(tracker) {
+                    this.confirm_delete = None;
+                    this.confirm_delete_task = None;
                     this.confirm_unlink = Some(tracker);
                     this.confirm_unlink_task = Some(cx.spawn(async move |this, cx| {
                         cx.background_executor().timer(ui::CONFIRM_FOR).await;
@@ -1369,9 +1416,56 @@ impl Tracking {
         let change_btn = ui::action_button_compact(id("change", 0), "Change", ui::ButtonTone::Secondary)
             .on_click(cx.listener(move |this, _, _, cx| this.search(tracker, cx)));
 
+        let date_fmt = self.store.read(cx).prefs().date_format.clone();
+        let active_pop = self.open_popover.filter(|(tid, _)| *tid == tracker).map(|(_, p)| p);
         let is_expanded = matches!(variant, Variant::C) || self.expanded.contains(&tracker);
-        let summary_text = metadata_summary(&t, self.extras.get(&tracker), variant == Variant::C);
-        let details_el = is_expanded.then(|| self.details_editor(&t, score_picker, statuses, caps, cx));
+        let summary_text = metadata_summary_fmt(&t, self.extras.get(&tracker), variant == Variant::C, &date_fmt);
+        let inline_popover = (!is_expanded).then_some(active_pop).flatten();
+        let (pop_el, details_el) = if let Some(kind) = inline_popover {
+            let pop_body = match kind {
+                TrackerPopover::Status => div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(u(6.))
+                    .children(statuses)
+                    .into_any_element(),
+                TrackerPopover::Score => score_picker,
+            };
+            let pop = div()
+                .p(u(8.))
+                .rounded(u(r.radii.btn))
+                .bg(rgb(theme::panel_bg()))
+                .when(r.edge_style != design::EdgeStyle::SolidFill, |d| {
+                    d.border_1().border_color(ui::control_border_color(&r))
+                })
+                .flex()
+                .flex_col()
+                .gap(u(6.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .font_family(crate::fonts::mono())
+                                .text_size(u(10.))
+                                .text_color(rgb(theme::faint()))
+                                .child(if kind == TrackerPopover::Status { "STATUS" } else { "SCORE" }),
+                        )
+                        .child(
+                            ui::action_button_compact(id("pop-done", 0), "Done", ui::ButtonTone::Ghost)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.open_popover = None;
+                                    cx.notify();
+                                })),
+                        ),
+                )
+                .child(pop_body);
+            (Some(pop), None)
+        } else {
+            (None, is_expanded.then(|| self.details_editor(&t, score_picker, statuses, caps, cx)))
+        };
 
         let card_body = match variant {
             Variant::Current => {
@@ -1516,21 +1610,45 @@ impl Tracking {
                             .flex_wrap()
                             .items_center()
                             .gap(u(6.))
-                            .child(ui::tracker_metric_cell(status_label, ui::StatusTone::Neutral))
+                            .child(
+                                div()
+                                    .id(id("a-status", 0))
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.expanded.remove(&tracker);
+                                        let next = Some((tracker, TrackerPopover::Status));
+                                        this.open_popover = if this.open_popover == next { None } else { next };
+                                        cx.notify();
+                                    }))
+                                    .child(ui::tracker_metric_cell(status_label, ui::StatusTone::Neutral)),
+                            )
                             .child(ui::tracker_metric_cell(format!("{ch_text}/{total}"), ui::StatusTone::Accent))
-                            .child(ui::tracker_metric_cell(score_badge, if t.score > 0. { ui::StatusTone::Warn } else { ui::StatusTone::Neutral }))
+                            .child(
+                                div()
+                                    .id(id("a-score", 0))
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.expanded.remove(&tracker);
+                                        let next = Some((tracker, TrackerPopover::Score));
+                                        this.open_popover = if this.open_popover == next { None } else { next };
+                                        cx.notify();
+                                    }))
+                                    .child(ui::tracker_metric_cell(score_badge, if t.score > 0. { ui::StatusTone::Warn } else { ui::StatusTone::Neutral })),
+                            )
                             .children(non_decimal_warn)
-                            .when(caps.dates && t.started > 0, |d| d.child(ui::tracker_metric_cell(short_date_label(t.started), ui::StatusTone::Neutral)))
+                            .when(caps.dates && t.started > 0, |d| d.child(ui::tracker_metric_cell(short_date_label_fmt(t.started, &date_fmt), ui::StatusTone::Neutral)))
                             .child(div().flex_1())
                             .child(refresh_btn)
                             .child(change_btn)
                             .child(ui::action_button_compact(id("a-exp", 0), if is_expanded { "Hide" } else { "Edit" }, ui::ButtonTone::Secondary).on_click(cx.listener(move |this, _, _, cx| {
+                                this.open_popover = None;
                                 if !this.expanded.remove(&tracker) {
                                     this.expanded.insert(tracker);
                                 }
                                 cx.notify();
                             }))),
                     )
+                    .children(pop_el)
                     .children(details_el)
             }
             Variant::C => {
@@ -1579,9 +1697,13 @@ impl Tracking {
             Variant::D => {
                 // PDF `#21 D` parity: tracker name inside header row + Synced + Private + Unlink (no lone wrap),
                 // then Status · accent-wash `− 48.5 / 120 +` · amber `Score 8.5/10` · expandable summary.
-                let toggle_expand = cx.listener(move |this: &mut Tracking, _, _, cx| {
-                    if !this.expanded.remove(&tracker) {
-                        this.expanded.insert(tracker);
+                let toggle_status_pop = cx.listener(move |this: &mut Tracking, _, _, cx| {
+                    if this.expanded.contains(&tracker) {
+                        this.expanded.remove(&tracker);
+                        this.open_popover = Some((tracker, TrackerPopover::Status));
+                    } else {
+                        let next = Some((tracker, TrackerPopover::Status));
+                        this.open_popover = if this.open_popover == next { None } else { next };
                     }
                     cx.notify();
                 });
@@ -1625,7 +1747,7 @@ impl Tracking {
                                 div()
                                     .id(id("d-status", 0))
                                     .cursor_pointer()
-                                    .on_click(toggle_expand)
+                                    .on_click(toggle_status_pop)
                                     .child(ui::tracker_metric_cell(status_label, ui::StatusTone::Neutral)),
                             )
                             .child(self.accent_chapter_stepper(&t, &total, &r, cx))
@@ -1634,8 +1756,12 @@ impl Tracking {
                                     .id(id("d-score", 0))
                                     .cursor_pointer()
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        if !this.expanded.remove(&tracker) {
-                                            this.expanded.insert(tracker);
+                                        if this.expanded.contains(&tracker) {
+                                            this.expanded.remove(&tracker);
+                                            this.open_popover = Some((tracker, TrackerPopover::Score));
+                                        } else {
+                                            let next = Some((tracker, TrackerPopover::Score));
+                                            this.open_popover = if this.open_popover == next { None } else { next };
                                         }
                                         cx.notify();
                                     }))
@@ -1668,6 +1794,7 @@ impl Tracking {
                                         if is_expanded { ui::ChevronDir::Up } else { ui::ChevronDir::Down },
                                     ))
                                     .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.open_popover = None;
                                         if !this.expanded.remove(&tracker) {
                                             this.expanded.insert(tracker);
                                         }
@@ -1675,6 +1802,7 @@ impl Tracking {
                                     }))
                             }),
                     )
+                    .children(pop_el)
                     .children(details_el)
             }
         };

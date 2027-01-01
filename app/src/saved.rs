@@ -91,6 +91,7 @@ struct Row {
 
 pub struct Saved {
     grid: UniformListScrollHandle,
+    list_scroll: gpui::ScrollHandle,
     store: Entity<Store>,
     registry: Entity<Registry>,
     cache: Entity<ImageCache>,
@@ -116,7 +117,7 @@ pub struct Saved {
     confirm_read_task: Option<gpui::Task<()>>,
     confirm_sel: Option<std::time::Instant>,
     confirm_sel_task: Option<gpui::Task<()>>,
-    notice: Option<String>,
+    notice: Option<(String, ui::ToastTone)>,
     store_gen_seen: (u64, u64, u64),
     dl_gen_seen: u64,
     rescan_gen: u64,
@@ -157,10 +158,7 @@ impl Saved {
                 if q != this.query {
                     this.query = q;
                     // Never carry an armed delete confirmation across filter changes.
-                    this.confirm_all = None;
-                    this.confirm_task = None;
-                    this.confirm_read = None;
-                    this.confirm_read_task = None;
+                    this.clear_confirm();
                     cx.notify();
                 }
             }),
@@ -177,6 +175,7 @@ impl Saved {
         };
         let mut this = Saved {
             grid: UniformListScrollHandle::new(),
+            list_scroll: gpui::ScrollHandle::new(),
             store,
             registry,
             cache,
@@ -270,7 +269,7 @@ impl Saved {
                     Ok(local_found) => rows.extend(local_found.into_iter().filter_map(|lf| this.resolve_local(lf, cx))),
                     Err(e) => {
                         if this.notice.is_none() {
-                            this.notice = Some(e);
+                            this.notice = Some((e, ui::ToastTone::Error));
                         }
                     }
                 }
@@ -316,7 +315,7 @@ impl Saved {
                     Ok(local_found) => rows.extend(local_found.into_iter().filter_map(|lf| this.resolve_local(lf, cx))),
                     Err(e) => {
                         if this.notice.is_none() {
-                            this.notice = Some(e);
+                            this.notice = Some((e, ui::ToastTone::Error));
                         }
                     }
                 }
@@ -432,22 +431,28 @@ impl Saved {
             (to_del, skipped)
         };
         if to_del.is_empty() {
-            self.notice = Some(if skipped_active > 0 {
-                format!("No read chapters deleted ({skipped_active} skipped with active downloads).")
-            } else if !q.is_empty() {
-                "No read chapters match the current filter.".into()
-            } else {
-                "No read chapters to delete.".into()
-            });
+            self.notice = Some((
+                if skipped_active > 0 {
+                    format!("No read chapters deleted ({skipped_active} skipped with active downloads).")
+                } else if !q.is_empty() {
+                    "No read chapters match the current filter.".into()
+                } else {
+                    "No read chapters to delete.".into()
+                },
+                ui::ToastTone::Warn,
+            ));
             cx.notify();
             return;
         }
         let count = to_del.len();
-        self.notice = Some(if skipped_active > 0 {
-            format!("Deleting {count} read {} ({skipped_active} skipped with active downloads)…", if count == 1 { "chapter" } else { "chapters" })
-        } else {
-            format!("Deleting {count} read {}…", if count == 1 { "chapter" } else { "chapters" })
-        });
+        self.notice = Some((
+            if skipped_active > 0 {
+                format!("Deleting {count} read {} ({skipped_active} skipped with active downloads)…", if count == 1 { "chapter" } else { "chapters" })
+            } else {
+                format!("Deleting {count} read {}…", if count == 1 { "chapter" } else { "chapters" })
+            },
+            ui::ToastTone::Info,
+        ));
         cx.notify();
         cx.spawn(async move |this, cx| {
             let (tx, rx) = futures::channel::oneshot::channel();
@@ -467,10 +472,10 @@ impl Saved {
             let _ = this.update(cx, |this, cx| {
                 let word = |n: usize| if n == 1 { "chapter" } else { "chapters" };
                 this.notice = Some(match (failed, skipped_active) {
-                    (0, 0) => format!("Deleted {ok} read {}.", word(ok)),
-                    (0, s) => format!("Deleted {ok} read {} ({s} skipped with active downloads).", word(ok)),
-                    (f, 0) => format!("Deleted {ok} of {count} read {} ({f} failed — files may be in use).", word(count)),
-                    (f, s) => format!("Deleted {ok} of {count} read {} ({f} failed, {s} skipped with active downloads).", word(count)),
+                    (0, 0) => (format!("Deleted {ok} read {}.", word(ok)), ui::ToastTone::Ok),
+                    (0, s) => (format!("Deleted {ok} read {} ({s} skipped with active downloads).", word(ok)), ui::ToastTone::Warn),
+                    (f, 0) => (format!("Deleted {ok} of {count} read {} ({f} failed — files may be in use).", word(count)), ui::ToastTone::Error),
+                    (f, s) => (format!("Deleted {ok} of {count} read {} ({f} failed, {s} skipped with active downloads).", word(count)), ui::ToastTone::Error),
                 });
                 crate::downloads::bump_disk_gen();
                 this.rescan(cx);
@@ -540,7 +545,7 @@ impl Saved {
             });
         }
         if dirs.is_empty() {
-            self.notice = (!parts.is_empty()).then(|| format!("Skipped {}.", parts.join(" and ")));
+            self.notice = (!parts.is_empty()).then(|| (format!("Skipped {}.", parts.join(" and ")), ui::ToastTone::Warn));
             cx.notify();
             return;
         }
@@ -571,12 +576,14 @@ impl Saved {
             });
             let (ok, failed) = rx.await.unwrap_or((0, 1));
             let _ = this.update(cx, |this, cx| {
-                let base = if failed > 0 {
-                    format!("Deleted {ok} series; {failed} failed (files may be in use).")
+                let (base, tone) = if failed > 0 {
+                    (format!("Deleted {ok} series; {failed} failed (files may be in use)."), ui::ToastTone::Error)
+                } else if skip_note.is_some() {
+                    (format!("Deleted {ok} series."), ui::ToastTone::Warn)
                 } else {
-                    format!("Deleted {ok} series.")
+                    (format!("Deleted {ok} series."), ui::ToastTone::Ok)
                 };
-                this.notice = Some(format!("{base}{}", skip_note.unwrap_or_default()));
+                this.notice = Some((format!("{base}{}", skip_note.unwrap_or_default()), tone));
                 crate::downloads::bump_disk_gen();
                 this.rescan(cx);
             });
@@ -752,7 +759,7 @@ impl Saved {
                     div()
                         .absolute()
                         .top(u(8.))
-                        .left(u(8.))
+                        .left(u(if select_mode { 30. } else { 8. }))
                         .h(u(20.))
                         .min_w(u(20.))
                         .px(u(6.))
@@ -971,14 +978,16 @@ impl Saved {
                 ui::apply_surface_rim(
                     div()
                         .id(gpui::SharedString::from(format!("saved-li-card-{key}")))
-                        .h(u(48.))
-                        .overflow_hidden()
+                        .min_h(u(48.))
+                        .py(u(6.))
                         .px(u(12.))
                         .rounded(u(r.radii.card))
                         .bg(rgb(if is_selected { theme::wash() } else { theme::surface() }))
                         .flex()
+                        .flex_wrap()
                         .items_center()
-                        .gap(u(10.))
+                        .gap_x(u(10.))
+                        .gap_y(u(4.))
                         .cursor_pointer()
                         .hover(|s| s.bg(rgb(theme::hover()))),
                     &r,
@@ -1003,7 +1012,7 @@ impl Saved {
                         .child(title),
                 )
                 .when(is_local, |d| d.child(ui::status_pill("LOCAL", ui::StatusTone::Accent)))
-                .when(has_arc, |d| d.child(ui::status_pill("CBZ", ui::StatusTone::Neutral)))
+                .when(has_arc, |d| d.child(ui::status_pill("CBZ", ui::StatusTone::Accent)))
                 .when(is_enc, |d| d.child(ui::status_pill("ENCRYPTED", ui::StatusTone::Warn)))
                 .when_some(unread_opt.filter(|&u| u > 0), |d, u| {
                     d.child(ui::status_pill(format!("{u} unread"), ui::StatusTone::Accent))
@@ -1132,14 +1141,18 @@ impl Render for Saved {
                     "down" if !m.modified() => {
                         let next = this.focused_idx.map_or(0, |i| (i + step).min(this.shown.len() - 1));
                         this.focused_idx = Some(next);
-                        this.grid.scroll_to_item(next / step, gpui::ScrollStrategy::Nearest);
+                        if !list_view {
+                            this.grid.scroll_to_item(next / step, gpui::ScrollStrategy::Nearest);
+                        }
                         cx.stop_propagation();
                         cx.notify();
                     }
                     "up" if !m.modified() => {
                         let next = this.focused_idx.map_or(0, |i| i.saturating_sub(step));
                         this.focused_idx = Some(next);
-                        this.grid.scroll_to_item(next / step, gpui::ScrollStrategy::Nearest);
+                        if !list_view {
+                            this.grid.scroll_to_item(next / step, gpui::ScrollStrategy::Nearest);
+                        }
                         cx.stop_propagation();
                         cx.notify();
                     }
@@ -1159,31 +1172,17 @@ impl Render for Saved {
                     _ => {}
                 }
             }))
-            .when_some(notice, |d, msg| {
+            .when_some(notice, |d, (msg, tone)| {
                 d.child(
-                    div()
-                        .mx(u(PAD))
-                        .mt(u(10.))
-                        .px(u(12.))
-                        .py(u(8.))
-                        .rounded(u(crate::design::resolved().radii.ctrl))
-                        .bg(rgb(theme::warning_wash()))
-                        .when(crate::design::resolved().edge_style != crate::design::EdgeStyle::SolidFill, |d| {
-                            let r_n = crate::design::resolved();
-                            d.border_1().border_color(if r_n.allows_colored_outer_ring {
-                                theme::with_alpha(theme::warning(), 0x55)
-                            } else {
-                                ui::control_border_color(&r_n)
-                            })
-                        })
-                        .flex()
-                        .items_center()
-                        .gap(u(8.))
-                        .child(div().flex_1().text_size(u(12.5)).text_color(rgb(theme::warning())).child(msg))
-                        .child(ui::action_button_compact("saved-notice-dismiss", "Dismiss", ui::ButtonTone::Ghost).on_click(cx.listener(|this, _, _, cx| {
+                    div().mx(u(PAD)).mt(u(10.)).child(ui::notice_banner(
+                        msg,
+                        tone,
+                        "saved-notice-dismiss",
+                        cx.listener(|this, _, _, cx| {
                             this.notice = None;
                             cx.notify();
-                        }))),
+                        }),
+                    )),
                 )
             })
             .child(
@@ -1232,11 +1231,10 @@ impl Render for Saved {
                                     .child(
                                         ui::filter_chip_compact("saved-select-toggle", if select_mode { "Done" } else { "Select" }, select_mode)
                                             .on_click(cx.listener(|this, _, _, cx| {
+                                                this.clear_confirm();
                                                 this.select_mode = !this.select_mode;
                                                 if !this.select_mode {
                                                     this.selected.clear();
-                                                    this.confirm_sel = None;
-                                                    this.confirm_sel_task = None;
                                                 }
                                                 cx.notify();
                                             })),
@@ -1276,8 +1274,7 @@ impl Render for Saved {
                                         this.confirm_read_task = None;
                                         this.delete_read(cx);
                                     } else {
-                                        this.confirm_all = None;
-                                        this.confirm_task = None;
+                                        this.clear_confirm();
                                         let armed = std::time::Instant::now();
                                         this.confirm_read = Some(armed);
                                         this.confirm_read_task = Some(cx.spawn(async move |this, cx| {
@@ -1300,8 +1297,7 @@ impl Render for Saved {
                                         this.confirm_task = None;
                                         this.delete_all(cx);
                                     } else {
-                                        this.confirm_read = None;
-                                        this.confirm_read_task = None;
+                                        this.clear_confirm();
                                         let armed = std::time::Instant::now();
                                         this.confirm_all = Some(armed);
                                         this.confirm_task = Some(cx.spawn(async move |this, cx| {
@@ -1395,6 +1391,26 @@ impl Render for Saved {
                         Some(actions.into_any_element()),
                     ))
                     .into_any_element()
+            } else if list_view {
+                let items: Vec<AnyElement> = (0..count)
+                    .map(|row| self.list_row(self.shown[row], focused_idx == Some(row), cx))
+                    .collect();
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(
+                        div()
+                            .id("saved-list")
+                            .size_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.list_scroll)
+                            .pt(u(4.))
+                            .pb(u(16.))
+                            .children(items),
+                    )
+                    .child(crate::scrollbar("saved-list-sb", self.list_scroll.clone()))
+                    .into_any_element()
             } else {
                 div()
                     .relative()
@@ -1407,14 +1423,10 @@ impl Render for Saved {
                             cx.processor(move |this, range: Range<usize>, _window, cx| {
                                 range
                                     .map(|row| {
-                                        if list_view {
-                                            this.list_row(this.shown[row], focused_idx == Some(row), cx)
-                                        } else {
-                                            let cards: Vec<AnyElement> = (row * row_stride..((row + 1) * row_stride).min(this.shown.len()))
-                                                .map(|k| this.card(this.shown[k], focused_idx == Some(k), cx))
-                                                .collect();
-                                            div().flex().gap(u(GAP)).px(u(PAD)).py(u(GAP / 2.)).children(cards).into_any_element()
-                                        }
+                                        let cards: Vec<AnyElement> = (row * row_stride..((row + 1) * row_stride).min(this.shown.len()))
+                                            .map(|k| this.card(this.shown[k], focused_idx == Some(k), cx))
+                                            .collect();
+                                        div().flex().gap(u(GAP)).px(u(PAD)).py(u(GAP / 2.)).children(cards).into_any_element()
                                     })
                                     .collect::<Vec<_>>()
                             }),

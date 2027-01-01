@@ -1027,6 +1027,7 @@ fn kpi_cell_with(
         .max_w_full()
         .min_h(u(val_lh))
         .flex()
+        .flex_wrap()
         .items_baseline()
         .gap(u(6.))
         .overflow_hidden()
@@ -2383,6 +2384,40 @@ pub fn apply_menu_focus(el: Stateful<Div>, active: bool, danger: bool) -> Statef
                 .rounded(u(1.))
                 .bg(rgb(rail)),
         )
+}
+
+/// Semantic inline notice banner reusing `ToastTone` wash/border/text colors (`>= 4.5:1` contrast).
+pub fn notice_banner(
+    message: impl Into<SharedString>,
+    tone: ToastTone,
+    dismiss_id: impl Into<ElementId>,
+    on_dismiss: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
+) -> Div {
+    let r = design::resolved();
+    let (bg, border_base, msg_color) = match tone {
+        ToastTone::Neutral => (theme::surface(), theme::border(), theme::body()),
+        ToastTone::Ok => (theme::success_wash(), theme::success(), theme::success()),
+        ToastTone::Warn => (theme::warning_wash(), theme::warning(), theme::warning()),
+        ToastTone::Error => (theme::danger_wash(), theme::danger(), theme::danger_text()),
+        ToastTone::Info => (theme::info_wash(), theme::info(), theme::info()),
+    };
+    div()
+        .px(u(12.))
+        .py(u(8.))
+        .rounded(u(r.radii.ctrl))
+        .bg(rgb(bg))
+        .when(r.edge_style != design::EdgeStyle::SolidFill, |d| {
+            d.border_1().border_color(if r.allows_colored_outer_ring {
+                theme::with_alpha(border_base, 0x55)
+            } else {
+                control_border_color(&r)
+            })
+        })
+        .flex()
+        .items_center()
+        .gap(u(10.))
+        .child(div().flex_1().min_w_0().text_size(u(12.5)).text_color(rgb(msg_color)).child(message.into()))
+        .child(action_button_compact(dismiss_id, "Dismiss", ButtonTone::Ghost).on_click(on_dismiss))
 }
 
 /// Status-coded toast banner with optional animated countdown bar (`#15 D`).
