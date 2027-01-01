@@ -127,6 +127,12 @@ impl Root {
             cx.subscribe_in(&library, window, |this, _, ev: &OpenManga, window, cx| this.open_manga(ev, window, cx)),
             cx.subscribe_in(&library, window, |this, _, ev: &Resume, window, cx| this.resume(ev, window, cx)),
             cx.subscribe_in(&library, window, |this, _, _: &GoBrowse, window, cx| this.show(Tab::Browse, window, cx)),
+            cx.subscribe_in(&library, window, |this, _, _: &library::GoLibrarySettings, window, cx| {
+                this.show(Tab::Settings, window, cx);
+                if let Some(settings) = this.settings.as_ref() {
+                    settings.update(cx, |s, cx| s.open_page(settings::SettingsPage::Library, cx));
+                }
+            }),
             cx.subscribe_in(&library, window, |this, _, ev: &library::BulkMigrate, window, cx| {
                 this.open_mass_migrate(ev.0.clone(), window, cx);
             }),

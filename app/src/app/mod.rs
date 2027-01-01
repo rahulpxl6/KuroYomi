@@ -252,12 +252,14 @@ impl Render for Tip {
 /// Hover-revealed button that clears a series' reading progress from History and Continue reading.
 pub(crate) fn remove_history_button(
     id: impl Into<gpui::ElementId>,
-    group: &'static str,
+    group: impl Into<SharedString>,
     overlay: bool,
 ) -> gpui::Stateful<gpui::Div> {
+    let grp: SharedString = group.into();
+    let rm_grp: SharedString = SharedString::from(format!("rm-{grp}"));
     div()
         .id(id)
-        .group("rm-btn")
+        .group(rm_grp.clone())
         .flex_none()
         .size(u(24.))
         .flex()
@@ -267,7 +269,7 @@ pub(crate) fn remove_history_button(
         // Over a cover it needs its own backing to show on bright art
         .when(overlay, |d| d.absolute().top(u(6.)).right(u(6.)).size(u(26.)).rounded(u(design::resolved().radii.pill)).bg(theme::scrim(0xB8)).hover(|s| s.bg(theme::scrim(0xE0))))
         .opacity(if overlay { 0.0 } else { 0.65 })
-        .group_hover(group, |s| s.opacity(1.0))
+        .group_hover(grp, |s| s.opacity(1.0))
         .tooltip(|_, cx| cx.new(|_| Tip("Remove from history".into())).into())
         .child(
             gpui::svg()
@@ -275,7 +277,7 @@ pub(crate) fn remove_history_button(
                 .flex_none()
                 .size(u(12.))
                 .text_color(rgb(if overlay { crate::ui::COVER_SCRIM_TEXT } else { theme::muted() }))
-                .group_hover("rm-btn", |s| s.size(u(15.)).text_color(rgb(if overlay { crate::ui::COVER_SCRIM_TEXT } else { theme::text() }))),
+                .group_hover(rm_grp, |s| s.size(u(15.)).text_color(rgb(if overlay { crate::ui::COVER_SCRIM_TEXT } else { theme::text() }))),
         )
 }
 

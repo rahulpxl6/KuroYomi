@@ -3,12 +3,60 @@
 use super::*;
 use serde::{Deserialize, Serialize};
 
-#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
 #[serde(default)]
 pub struct CardOptions {
     pub columns: usize,
     pub hide_subtitle: bool,
     pub resume_button: bool,
+    /// Title clamp on grid cards: 0 = default (2 lines), 1 = 1 line, 2 = 2 lines, 3 = Full (3 lines).
+    pub title_lines: u8,
+    /// Cover aspect ratio on Standard/Dense/Cover cards: "" = 2:3, "3:4", "1:1".
+    pub aspect: String,
+    /// Card grid spacing: "" = normal (20px), "tight" (10px), "airy" (28px).
+    pub gap: String,
+    /// Card container style override: "" = follows Design Studio, "flat", "framed", "scrim".
+    pub card_style: String,
+    /// Cover badge corner placement: "" = top corners, "split" = tracked badge bottom-left.
+    pub badge_pos: String,
+    /// Show thin progress bar along bottom edge of Library covers (Lab v2 Tab 22 default: off).
+    pub show_progress_bar: bool,
+    /// Hide the opaque "CAUGHT UP" / "FINISHED" pill on Library covers.
+    pub hide_caught_up_pill: bool,
+    /// Dim caught-up Library cards to lower visual noise.
+    pub dim_done: bool,
+    /// Show compact tracker badge (e.g. "AL", "MAL") on linked Library covers.
+    pub show_tracked_badge: bool,
+    /// Show compact "LOCAL" / "CBZ" badge on local Library covers.
+    pub show_local_badge: bool,
+}
+
+impl CardOptions {
+    pub fn gap_px(&self) -> f32 {
+        match self.gap.as_str() {
+            "tight" => 10.,
+            "airy" => 28.,
+            _ => 20.,
+        }
+    }
+
+    /// Returns `(clamp_lines, title_height_px)` for grid card titles.
+    pub fn title_metrics(&self) -> (usize, f32) {
+        match self.title_lines {
+            1 => (1, 18.),
+            3 => (3, 54.),
+            _ => (2, 36.),
+        }
+    }
+
+    /// Cover height / width ratio for non-Panorama Library grid cards.
+    pub fn cover_aspect(&self) -> f32 {
+        match self.aspect.as_str() {
+            "3:4" => 4. / 3.,
+            "1:1" => 1.,
+            _ => crate::covers::CARD_H / crate::covers::CARD_W,
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -37,6 +85,8 @@ pub struct LibraryPreset {
     pub filter_or: bool,
     pub tracker_statuses: Vec<i64>,
     pub query: String,
+    #[serde(default)]
+    pub cards: CardOptions,
 }
 
 #[derive(Serialize, Deserialize, Clone, Default)]
@@ -93,6 +143,10 @@ pub struct LibraryOptions {
     pub series_chapter_sorts: std::collections::BTreeMap<String, (u8, bool)>,
     /// Per-series included scanlators keyed by `series_key`.
     pub series_scan_include: std::collections::BTreeMap<String, Vec<String>>,
+    /// Hide the Continue Reading shelf above the Library grid (`Lab v2` Tab 22 `crShelf`).
+    pub hide_cr_shelf: bool,
+    /// Hide numeric counts on Library category and smart tabs (`Lab v2` Tab 22 `catCounts`).
+    pub hide_cat_counts: bool,
 }
 
 impl LibraryOptions {

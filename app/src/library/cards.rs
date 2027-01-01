@@ -111,9 +111,20 @@ impl Library {
     }
 
     pub(super) fn shelf(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let avail = self.width / crate::zoom() - 2. * PAD;
-        let n = ((avail + 14.) / 320.).floor().max(1.) as usize;
-        let w = ((avail - 14. * (n - 1) as f32) / n as f32).max(260.);
+        let avail = (self.width / crate::zoom() - 2. * PAD).max(1.);
+        // Lab v2 Var G3 + F4.1: 3 cols @1920, 2 cols @1280, 1 col @760 or when 440px panel is open at 1280px.
+        let n = if avail >= 1220. {
+            3
+        } else if avail >= 740. {
+            2
+        } else {
+            1
+        };
+        let w = if n == 1 {
+            avail.max(180.)
+        } else {
+            ((avail - 14. * (n - 1) as f32) / n as f32).max(260.)
+        };
         let cards: Vec<AnyElement> = self
             .shelf
             .clone()
@@ -123,7 +134,10 @@ impl Library {
                 let image = self.cover_of(ix, cx);
                 let cover_rgb = self.cover_key_of(ix, cx).as_deref().and_then(crate::covers::dominant_rgb);
                 let prefs_glow = self.store.read(cx).prefs();
-                let glow_bg = crate::ui::card_glow_bg(cover_rgb, true, false, prefs_glow);
+                let glow_rest = crate::ui::card_glow_bg(cover_rgb, true, false, prefs_glow);
+                let glow_hover = (glow_rest.is_none())
+                    .then(|| crate::ui::card_glow_bg(cover_rgb, true, true, prefs_glow))
+                    .flatten();
                 let s = &self.series[ix];
                 let disp_title = self.store.read(cx).display_title(&s.source, s.url(), s.title()).to_string();
                 let p = s.progress.clone().unwrap_or_else(|| unreachable!());
@@ -131,7 +145,9 @@ impl Library {
                 let total_ch = if s.chapters_loaded { st_s.total_chapters } else { s.chapter_count };
                 let read_ch = total_ch.saturating_sub(st_s.not_read);
                 let page = if p.pages == 0 { 0. } else { ((p.page + 1) as f32 / p.pages as f32).min(1.) };
-                let ch_short = if let Some(rest) = p.chapter_name.strip_prefix("Chapter ") {
+                let ch_label = if w >= 360. {
+                    p.chapter_name.clone()
+                } else if let Some(rest) = p.chapter_name.strip_prefix("Chapter ") {
                     format!("Ch. {rest}")
                 } else {
                     p.chapter_name.clone()
@@ -144,26 +160,40 @@ impl Library {
                 let read_label = (s.chapters_loaded && total_ch > 0).then(|| format!("{read_ch}/{total_ch} read"));
                 let when_label = ago(p.at, now_ms());
                 let r = crate::design::resolved();
-                let resume_rad = r.radii.btn;
+                let card_grp: SharedString = SharedString::from(format!("shelf-card-{ix}"));
+                let glow_layer = glow_rest.map(|bg| div().absolute().inset_0().bg(bg)).or_else(|| {
+                    glow_hover.map(|bg| {
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .opacity(0.)
+                            .group_hover(card_grp.clone(), |s| s.opacity(1.))
+                            .bg(bg)
+                    })
+                });
                 crate::ui::continue_card_frame(("shelf", ix), &r)
                     .relative()
+                    .px(u(16.))
+                    .py(u(14.))
+                    .gap(u(16.))
+                    .items_center()
                     .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                         let s = &this.series[ix];
                         let source = this.registry.read(cx).source_or_saved(&s.source, &s.source_name);
                         crate::menu::show(source, s.manga.clone(), None, ev.position, cx);
                     }))
-                    .group("shelf-card")
+                    .group(card_grp.clone())
                     .w(u(w))
                     .cursor_pointer()
                     .hover(|d| d.bg(rgb(theme::hover())))
-                    .when_some(glow_bg, |d, bg| d.child(div().absolute().inset_0().bg(bg)))
+                    .children(glow_layer)
                     .child(
                         div()
                             .id(("shelf-cover", ix))
                             .flex_none()
                             .rounded(u(r.radii.ctrl))
                             .overflow_hidden()
-                            .child(cover(image, &disp_title, 74., 106., 0))
+                            .child(cover(image, &disp_title, 80., 114., 0))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.open(ix, cx);
                                 cx.stop_propagation();
@@ -173,141 +203,132 @@ impl Library {
                         div()
                             .flex_1()
                             .min_w_0()
+                            .py(u(2.))
                             .flex()
                             .flex_col()
-                            .gap(u(5.))
+                            .justify_center()
+                            .gap(u(11.))
                             .child(
                                 div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(u(6.))
-                                    .child(
-                                        div().flex_1().min_w_0().child(
-                                            div()
-                                                .id(("shelf-title", ix))
-                                                .self_start()
-                                                .max_w_full()
-                                                .font_family(crate::fonts::sans())
-                                                .text_size(u(14.))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .truncate()
-                                                .child(disp_title)
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.open(ix, cx);
-                                                    cx.stop_propagation();
-                                                })),
-                                        ),
-                                    )
-                                    .child(
-                                        crate::remove_history_button(("shelf-rm", ix), "shelf-card", false).on_click(cx.listener(move |this, _, _, cx| {
-                                            cx.stop_propagation();
-                                            let (source, url) = {
-                                                let s = &this.series[ix];
-                                                (s.source.clone(), s.url().to_string())
-                                            };
-                                            this.store.update(cx, |store, cx| {
-                                                store.remove_from_history(&source, &url, cx);
-                                            });
-                                        })),
-                                    ),
+                                    .id(("shelf-title", ix))
+                                    .self_start()
+                                    .max_w_full()
+                                    .pr(u(22.))
+                                    .font_family(crate::fonts::sans())
+                                    .text_size(u(15.5))
+                                    .line_height(u(19.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .truncate()
+                                    .child(disp_title)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.open(ix, cx);
+                                        cx.stop_propagation();
+                                    })),
                             )
                             .child(
-                                // Locked D5 #3 ★ Var H: balanced split subtitle row (`Ch. 200 • page 17 of 17` left | `0/221 read • 4h ago` right).
                                 div()
                                     .flex()
-                                    .flex_wrap()
-                                    .items_baseline()
-                                    .justify_between()
-                                    .gap_x(u(12.))
-                                    .gap_y(u(2.))
-                                    .min_w_0()
+                                    .flex_col()
+                                    .gap(u(9.))
                                     .child(
                                         div()
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap(u(10.))
                                             .min_w_0()
-                                            .truncate()
-                                            .flex()
-                                            .items_baseline()
-                                            .gap(u(5.))
-                                            .font_family(crate::fonts::sans())
-                                            .child(div().text_size(u(13.)).text_color(rgb(theme::body())).child(ch_short))
-                                            .child(div().text_size(u(12.)).text_color(rgb(theme::faint())).child("•"))
-                                            .child(div().text_size(u(12.5)).text_color(rgb(theme::muted())).child(page_label)),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex_none()
-                                            .flex()
-                                            .items_baseline()
-                                            .gap(u(5.))
+                                            .child(
+                                                div()
+                                                    .min_w_0()
+                                                    .truncate()
+                                                    .flex()
+                                                    .items_baseline()
+                                                    .gap(u(5.))
+                                                    .font_family(crate::fonts::sans())
+                                                    .text_size(u(12.5))
+                                                    .child(div().text_color(rgb(theme::body())).child(ch_label))
+                                                    .child(div().text_color(rgb(theme::faint())).child("•"))
+                                                    .child(div().text_color(rgb(theme::muted())).child(page_label)),
+                                            )
                                             .when_some(read_label, |d, rl| {
                                                 d.child(
                                                     div()
-                                                        .font_family(crate::fonts::sans())
-                                                        .text_size(u(12.))
+                                                        .flex_none()
+                                                        .px(u(6.))
+                                                        .py(u(1.))
+                                                        .rounded(u(r.status_badge_radius))
+                                                        .when(r.edge_style != crate::design::EdgeStyle::SolidFill, |b| {
+                                                            b.border_1().border_color(rgb(theme::line()))
+                                                        })
+                                                        .when(r.edge_style == crate::design::EdgeStyle::SolidFill, |b| {
+                                                            b.bg(crate::ui::solid_fill_control_bg())
+                                                        })
+                                                        .font_family(crate::fonts::mono())
+                                                        .text_size(u(10.5))
                                                         .text_color(rgb(theme::muted()))
                                                         .child(rl),
                                                 )
-                                                .child(
+                                            }),
+                                    )
+                                    .child(
+                                        div()
+                                            .w_full()
+                                            .h(u(4.))
+                                            .rounded(u(r.radii.pill))
+                                            .bg(theme::with_alpha(theme::text(), 0x18))
+                                            .overflow_hidden()
+                                            .when(page > 0., |d| {
+                                                d.child(
                                                     div()
-                                                        .font_family(crate::fonts::sans())
-                                                        .text_size(u(12.))
-                                                        .text_color(rgb(theme::faint()))
-                                                        .child("•"),
+                                                        .h_full()
+                                                        .min_w(u(5.))
+                                                        .w(relative(page))
+                                                        .rounded(u(r.radii.pill))
+                                                        .bg(rgb(theme::accent())),
                                                 )
-                                            })
-                                            .child(
-                                                div()
-                                                    .font_family(crate::fonts::mono())
-                                                    .text_size(u(12.))
-                                                    .text_color(rgb(theme::faint()))
-                                                    .child(when_label),
-                                            ),
+                                            }),
                                     ),
                             )
-                            .child(div().flex_1())
-                            .child(crate::ui::progress_bar(page, theme::accent()))
                             .child(
                                 div()
+                                    .mt(u(2.))
                                     .flex()
                                     .items_center()
                                     .justify_between()
                                     .gap(u(8.))
+                                    .font_family(crate::fonts::mono())
+                                    .text_size(u(11.5))
                                     .child(
                                         div()
                                             .min_w_0()
                                             .truncate()
-                                            .font_family(crate::fonts::mono())
-                                            .text_size(u(12.))
                                             .text_color(rgb(theme::accent_text()))
                                             .child(s.source_name.clone()),
                                     )
                                     .child(
                                         div()
-                                            .id(("shelf-resume", ix))
                                             .flex_none()
-                                            .h(u(24.))
-                                            .px(u(10.))
-                                            .rounded(u(resume_rad))
-                                            .bg(rgb(theme::panel_bg()))
-                                            .border_1()
-                                            .border_color(rgb(theme::line()))
-                                            .hover(|d| {
-                                                d.bg(rgb(theme::accent()))
-                                                    .border_color(rgb(theme::accent()))
-                                                    .text_color(rgb(theme::on(theme::accent())))
-                                            })
-                                            .flex()
-                                            .items_center()
-                                            .text_size(u(11.5))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(rgb(theme::text()))
-                                            .cursor_pointer()
-                                            .child("Resume")
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                cx.stop_propagation();
-                                                this.resume(ix, None, cx);
-                                            })),
+                                            .text_color(rgb(theme::muted()))
+                                            .child(when_label),
                                     ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .top(u(8.))
+                            .right(u(9.))
+                            .child(
+                                crate::remove_history_button(("shelf-rm", ix), card_grp, false).on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    let (source, url) = {
+                                        let s = &this.series[ix];
+                                        (s.source.clone(), s.url().to_string())
+                                    };
+                                    this.store.update(cx, |store, cx| {
+                                        store.remove_from_history(&source, &url, cx);
+                                    });
+                                })),
                             ),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| this.resume(ix, None, cx)))
@@ -519,9 +540,12 @@ impl Library {
 
     pub(super) fn card(&mut self, i: usize, cx: &mut Context<Self>) -> AnyElement {
         let image = self.cover_of(i, cx);
-        let (badge_on, show_source, hide_unread, show_lang, show_status) = {
+        let cover_rgb = self.cover_key_of(i, cx).as_deref().and_then(crate::covers::dominant_rgb);
+        let (badge_on, show_source, hide_unread, show_lang, show_status, glow_rest, glow_hover) = {
             let p = self.store.read(cx).prefs();
-            (p.download_badge, p.show_source_badge, p.hide_unread_badge, p.show_lang_badge, p.show_status_badge)
+            let rest = crate::ui::card_glow_bg(cover_rgb, false, false, p);
+            let hover = rest.is_none().then(|| crate::ui::card_glow_bg(cover_rgb, false, true, p)).flatten();
+            (p.download_badge, p.show_source_badge, p.hide_unread_badge, p.show_lang_badge, p.show_status_badge, rest, hover)
         };
         let on_disk = if badge_on { self.downloads_of(i) } else { 0 };
         let (count, word) = self.count_of(i, cx);
@@ -556,9 +580,15 @@ impl Library {
             "0 ch".to_string()
         };
         let is_local = s.source == crate::local::SOURCE_ID;
-        let local_tag = is_local.then(|| {
+        let local_tag = (is_local && self.cards.show_local_badge).then(|| {
             if self.local_cbz_indices.contains(&i) { "CBZ" } else { "LOCAL" }
         });
+        let tracked_tag: Option<&'static str> = self
+            .cards
+            .show_tracked_badge
+            .then(|| s.tracks.first().map(|t| tracker_short_tag(t.tracker)))
+            .flatten();
+        let split_badges = self.cards.badge_pos == "split";
         let source_name = s.source_name.clone();
         let lang_code = self.registry.read(cx).source_lang(&s.source).filter(|l| !l.is_empty() && *l != "all" && *l != "local").map(str::to_string);
         let status_lbl = match status_code {
@@ -570,9 +600,9 @@ impl Library {
         };
         let r = crate::design::resolved();
         let card_var = r.families.cards;
-        let framed = matches!(card_var, crate::design::Variant::B | crate::design::Variant::D);
-        let scrim = card_var == crate::design::Variant::C;
-        let (_, _, cover_w, card_h, _) = card_layout_metrics(self.card_w, display, self.cards.hide_subtitle, &r);
+        let (framed, rimmed, scrim) = effective_card_style(&self.cards, &r);
+        let (_, _, cover_w, card_h, _) = card_layout_metrics(self.card_w, display, &self.cards, &r);
+        let (title_clamp, title_h) = self.cards.title_metrics();
         let base_cover = cover_with_downloads(image, &title, cover_w, card_h, cover_badge, on_disk, show_source);
         let top_right_busy = show_source || cover_badge > 0 || on_disk > 0;
         let art_rad = if framed || card_var == crate::design::Variant::A { r.radii.ctrl } else { r.radii.card };
@@ -582,15 +612,16 @@ impl Library {
             && !s.chapters.is_empty()
             && card_h >= min_resume_h
             && (display != Display::Panorama || card_h >= 150.);
-        let status_pill_label = (display != Display::Cover && total_ch > 0 && (st.read_fraction.is_some() || st.caught_up)).then_some(
+        let status_pill_label = (!self.cards.hide_caught_up_pill && display != Display::Cover && total_ch > 0 && (st.read_fraction.is_some() || st.caught_up)).then_some(
             if finished { "FINISHED" } else if st.caught_up { "CAUGHT UP" } else { "READING" }
         );
-        let has_inline_chips = display == Display::Compact && !scrim && ((show_lang && lang_code.is_some()) || (show_status && status_lbl.is_some()));
+        let has_inline_chips = display == Display::Compact && !scrim && ((show_lang && lang_code.is_some()) || (show_status && status_lbl.is_some()) || (split_badges && tracked_tag.is_some()));
         let top_left_below_counts = show_source && (cover_badge > 0 || on_disk > 0);
         let counts_wrap = cover_badge > 0 && on_disk > 0 && ((show_source && cover_w < 175.) || cover_w < 140.);
         let suppress_top_left = display == Display::Panorama && scrim && card_h < 118.;
         let status_pill_label = status_pill_label.filter(|_| !suppress_top_left);
         let show_local_left = local_tag.is_some() && !suppress_top_left && (top_right_busy || (cover_w < 140. && status_pill_label.is_some()));
+        let tracked_top_left = tracked_tag.filter(|_| !split_badges && !suppress_top_left && display != Display::Cover);
         let scrim_accent = if theme::is_light() {
             theme::mix(theme::accent(), 0xFFFFFF, 0.55)
         } else {
@@ -600,7 +631,7 @@ impl Library {
             .relative()
             .rounded(u(art_rad))
             .overflow_hidden()
-            .child(card_cover(base_cover, st.read_fraction, st.caught_up, art_rad))
+            .child(card_cover(base_cover, st.read_fraction, st.caught_up, art_rad, self.cards.show_progress_bar))
             .when(selected, |d| {
                 d.child(
                     div()
@@ -620,7 +651,7 @@ impl Library {
                 )
             })
             .children(icon)
-            .when(status_pill_label.is_some() || (show_local_left && display != Display::Cover), |d| {
+            .when(status_pill_label.is_some() || (show_local_left && display != Display::Cover) || tracked_top_left.is_some(), |d| {
                 let top_y = if top_left_below_counts {
                     if counts_wrap { 62. } else { 38. }
                 } else {
@@ -656,6 +687,21 @@ impl Library {
                                     .child(lbl),
                             )
                         })
+                        .when_some(tracked_top_left, |col, tag| {
+                            col.child(
+                                div()
+                                    .px(u(5.))
+                                    .py(u(2.))
+                                    .rounded(u(r.status_badge_radius))
+                                    .bg(rgb(0x09090B))
+                                    .border_1()
+                                    .border_color(gpui::rgba(0xFFFFFF24))
+                                    .font_family(crate::fonts::mono())
+                                    .text_size(u(9.5))
+                                    .text_color(rgb(0x4ADE80))
+                                    .child(tag),
+                            )
+                        })
                         .when_some(local_tag.filter(|_| show_local_left && display != Display::Cover), |col, tag| {
                             col.child(
                                 div()
@@ -689,11 +735,11 @@ impl Library {
                         .child(tag),
                 )
             })
-            .when(((show_lang && lang_code.is_some()) || (show_status && status_lbl.is_some())) && display != Display::Cover && display != Display::Compact && !scrim, |d| {
+            .when(((show_lang && lang_code.is_some()) || (show_status && status_lbl.is_some()) || (split_badges && tracked_tag.is_some())) && display != Display::Cover && display != Display::Compact && !scrim, |d| {
                 d.child(
                     div()
                         .absolute()
-                        .bottom(u(8.))
+                        .bottom(u(if self.cards.show_progress_bar { 10. } else { 8. }))
                         .left(u(8.))
                         .right(u(if show_resume { 42. } else { 8. }))
                         .flex()
@@ -704,6 +750,9 @@ impl Library {
                         })
                         .when_some(show_status.then_some(status_lbl).flatten(), |d, st_l| {
                             d.child(div().px(u(5.)).py(u(2.)).rounded(u(r.status_badge_radius)).bg(theme::with_alpha(theme::surface(), 0xDD)).font_family(crate::fonts::mono()).text_size(u(9.)).text_color(rgb(theme::muted())).child(st_l))
+                        })
+                        .when_some(tracked_tag.filter(|_| split_badges), |d, tag| {
+                            d.child(div().px(u(5.)).py(u(2.)).rounded(u(r.status_badge_radius)).bg(rgb(0x09090B)).border_1().border_color(gpui::rgba(0xFFFFFF24)).font_family(crate::fonts::mono()).text_size(u(9.5)).text_color(rgb(0x4ADE80)).child(tag))
                         }),
                 )
             })
@@ -731,10 +780,13 @@ impl Library {
                                     })
                                     .when_some(show_status.then_some(status_lbl).flatten(), |d, st_l| {
                                         d.child(div().px(u(4.)).py(u(1.)).rounded(u(r.status_badge_radius)).bg(theme::with_alpha(theme::surface(), 0xDD)).font_family(crate::fonts::mono()).text_size(u(9.)).text_color(rgb(theme::muted())).child(st_l))
+                                    })
+                                    .when_some(tracked_tag.filter(|_| split_badges), |d, tag| {
+                                        d.child(div().px(u(4.)).py(u(1.)).rounded(u(r.status_badge_radius)).bg(rgb(0x09090B)).border_1().border_color(gpui::rgba(0xFFFFFF24)).font_family(crate::fonts::mono()).text_size(u(9.)).text_color(rgb(0x4ADE80)).child(tag))
                                     }),
                             )
                         })
-                        .child(div().w_full().when(show_resume && ((scrim && !self.cards.hide_subtitle && 70. < 60.) || has_inline_chips), |d| d).pr(u(if show_resume && (display == Display::Compact || scrim) { 36. } else { 0. })).line_height(u(16.)).text_size(u(12.5)).font_weight(FontWeight::SEMIBOLD).line_clamp(2).text_ellipsis().text_color(rgb(crate::ui::COVER_SCRIM_TEXT)).child(title.clone()))
+                        .child(div().w_full().pr(u(if show_resume && (display == Display::Compact || scrim) { 36. } else { 0. })).line_height(u(16.)).text_size(u(12.5)).font_weight(FontWeight::SEMIBOLD).line_clamp(title_clamp).text_ellipsis().text_color(rgb(crate::ui::COVER_SCRIM_TEXT)).child(title.clone()))
                         .when(scrim && !self.cards.hide_subtitle, |d| {
                             d.child(
                                 div()
@@ -779,23 +831,63 @@ impl Library {
                 d.child(div().absolute().bottom(u(8.)).right(u(8.)).child(select_box(selected)))
             });
         let show_footer = matches!(display, Display::Comfortable | Display::Panorama) && !scrim;
-        crate::ui::series_card_frame(("lib", i), &r)
+        let card_grp: SharedString = SharedString::from(format!("lib-card-{i}"));
+        let pad = (6. * r.density_pad_scale).round();
+        let gap = (6. * r.density_pad_scale).round();
+        let base_frame = div().id(("lib", i)).flex().flex_col();
+        let frame = if rimmed {
+            crate::ui::apply_surface_rim(
+                base_frame
+                    .p(u(pad))
+                    .rounded(u(r.radii.card))
+                    .bg(rgb(theme::surface()))
+                    .gap(u(gap)),
+                &r,
+                r.radii.card,
+            )
+        } else if framed {
+            base_frame
+                .p(u(pad))
+                .rounded(u(r.radii.card))
+                .bg(rgb(theme::surface()))
+                .gap(u(gap))
+        } else {
+            base_frame.gap(u((8. * r.density_pad_scale).round()))
+        };
+        let glow_layer = framed.then(|| {
+            glow_rest.map(|bg| div().absolute().inset_0().bg(bg)).or_else(|| {
+                glow_hover.map(|bg| {
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .opacity(0.)
+                        .group_hover(card_grp.clone(), |s| s.opacity(1.))
+                        .bg(bg)
+                })
+            })
+        }).flatten();
+        frame
+            .relative()
+            .overflow_hidden()
+            .group(card_grp)
             .w(u(self.card_w))
             .cursor_pointer()
+            .when(self.cards.dim_done && st.caught_up, |d| d.opacity(0.55))
             .when(framed, |d| d.hover(|s| s.bg(rgb(theme::hover()))))
+            .children(glow_layer)
             .child(art)
             .when(show_footer, |d| {
-                d.child(div().px(u(if framed { 2. } else { 0. })).h(u(36.)).text_size(u(13.5)).line_height(u(18.)).font_weight(FontWeight::MEDIUM).line_clamp(2).text_ellipsis().child(title))
+                d.child(div().px(u(if framed { 2. } else { 0. })).h(u(title_h)).text_size(u(13.5)).line_height(u(18.)).font_weight(FontWeight::MEDIUM).line_clamp(title_clamp).text_ellipsis().child(title))
                     .when(!self.cards.hide_subtitle, |d| {
                         d.child(
                             div()
                                 .px(u(if framed { 2. } else { 0. }))
-                                .when(card_var == crate::design::Variant::A, |b| {
+                                .when(card_var == crate::design::Variant::A && self.cards.card_style.is_empty(), |b| {
                                     b.h(u(22.)).pt(u(4.)).when(r.edge_style != crate::design::EdgeStyle::SolidFill, |b| {
                                         b.border_t_1().border_color(rgb(theme::rule()))
                                     })
                                 })
-                                .when(card_var != crate::design::Variant::A, |b| b.h(u(16.)).line_height(u(16.)).mt(u(-2.)))
+                                .when(!(card_var == crate::design::Variant::A && self.cards.card_style.is_empty()), |b| b.h(u(16.)).line_height(u(16.)).mt(u(-2.)))
                                 .flex()
                                 .items_center()
                                 .justify_between()
@@ -1733,43 +1825,80 @@ pub(super) fn list_cover_h(r: &crate::design::ResolvedDesign) -> f32 {
     }
 }
 
-pub(super) fn card_layout_metrics(card_w: f32, display: Display, hide_subtitle: bool, r: &crate::design::ResolvedDesign) -> (f32, f32, f32, f32, f32) {
+fn tracker_short_tag(tracker: i64) -> &'static str {
+    match tracker {
+        1 => "MAL",
+        2 => "AL",
+        3 => "KT",
+        4 => "SH",
+        5 => "BG",
+        6 => "MU",
+        7 => "HK",
+        8 => "MB",
+        9 => "CM",
+        _ => "TR",
+    }
+}
+
+pub(super) fn effective_card_style(cards: &crate::store::CardOptions, r: &crate::design::ResolvedDesign) -> (bool, bool, bool) {
+    match cards.card_style.as_str() {
+        "flat" => (false, false, false),
+        "framed" => (true, r.edge_style != crate::design::EdgeStyle::SolidFill, false),
+        "scrim" => (false, false, true),
+        _ => {
+            let cv = r.families.cards;
+            (
+                matches!(cv, crate::design::Variant::B | crate::design::Variant::D),
+                cv == crate::design::Variant::D && r.edge_style != crate::design::EdgeStyle::SolidFill,
+                cv == crate::design::Variant::C,
+            )
+        }
+    }
+}
+
+pub(super) fn card_layout_metrics(card_w: f32, display: Display, cards: &crate::store::CardOptions, r: &crate::design::ResolvedDesign) -> (f32, f32, f32, f32, f32) {
     let card_var = r.families.cards;
-    let framed = matches!(card_var, crate::design::Variant::B | crate::design::Variant::D);
-    let scrim = card_var == crate::design::Variant::C;
+    let (framed, rimmed, scrim) = effective_card_style(cards, r);
     let pad_px = if framed { (6. * r.density_pad_scale).round() } else { 0. };
-    let border_px = if card_var == crate::design::Variant::D && r.edge_style != crate::design::EdgeStyle::SolidFill { 2. } else { 0. };
+    let border_px = if rimmed { 2. } else { 0. };
     let cover_w = (card_w - 2. * pad_px - border_px).max(40.);
-    let card_h = cover_w * display.aspect();
+    let aspect = if display == Display::Panorama { 0.65 } else { cards.cover_aspect() };
+    let card_h = cover_w * aspect;
     let row_pt = (22. * r.density_pad_scale).round();
+    let (_, title_h) = cards.title_metrics();
     let footer_h = if !matches!(display, Display::Comfortable | Display::Panorama) || scrim {
         0.
     } else {
         let gap_px = if framed { (6. * r.density_pad_scale).round() } else { (8. * r.density_pad_scale).round() };
-        if hide_subtitle {
-            36. + gap_px
-        } else if card_var == crate::design::Variant::A {
-            36. + 22. + 2. * gap_px
+        if cards.hide_subtitle {
+            title_h + gap_px
+        } else if card_var == crate::design::Variant::A && cards.card_style.is_empty() {
+            title_h + 22. + 2. * gap_px
         } else {
-            36. + 16. + 2. * gap_px
+            title_h + 16. + 2. * gap_px
         }
     };
     let row_tall = card_h + 2. * pad_px + border_px + footer_h + row_pt;
     (pad_px, border_px, cover_w, card_h, row_tall)
 }
 
-/// Cover dimmed when caught up with a thin progress bar along the bottom (badges are stacked by `card()`).
-fn card_cover(cover: AnyElement, read: Option<f32>, caught_up: bool, rad: f32) -> impl IntoElement {
-    div().relative().child(cover).when_some(read.or(caught_up.then_some(1.)), |d, f| {
-        d.when(caught_up, |d| d.child(div().absolute().inset_0().rounded(u(rad)).bg(theme::scrim(0x44))))
-            .child(
-                div()
-                    .absolute()
-                    .bottom_0()
-                    .left_0()
-                    .right_0()
-                    .child(crate::ui::progress_bar(f, theme::accent())),
-            )
-    })
+/// Cover dimmed when caught up with an optional thin progress bar along the bottom (badges are stacked by `card()`).
+fn card_cover(cover: AnyElement, read: Option<f32>, caught_up: bool, rad: f32, show_bar: bool) -> impl IntoElement {
+    div()
+        .relative()
+        .child(cover)
+        .when(caught_up, |d| d.child(div().absolute().inset_0().rounded(u(rad)).bg(theme::scrim(0x44))))
+        .when(show_bar, |d| {
+            d.when_some(read.or(caught_up.then_some(1.)), |d, f| {
+                d.child(
+                    div()
+                        .absolute()
+                        .bottom_0()
+                        .left_0()
+                        .right_0()
+                        .child(crate::ui::progress_bar(f, theme::accent())),
+                )
+            })
+        })
 }
 

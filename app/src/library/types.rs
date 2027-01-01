@@ -3,7 +3,6 @@
 use super::*;
 
 pub(super) const PAD: f32 = crate::ui::PAGE_PAD;
-pub(super) const GAP: f32 = 20.;
 /// Cap the combined feed after counting all releases today.
 pub(super) const UPDATES: usize = 500;
 pub(super) const CONTINUE_READING_SIZE: usize = 10;
@@ -105,6 +104,8 @@ pub struct Resume {
 use crate::Source;
 
 pub struct GoBrowse;
+
+pub struct GoLibrarySettings;
 
 pub struct BulkMigrate(pub Vec<Series>);
 
@@ -322,8 +323,14 @@ impl Display {
         }
     }
 
-    pub(super) fn aspect(self) -> f32 {
-        if self == Display::Panorama { 0.65 } else { CARD_H / CARD_W }
+    pub(super) fn short_label(self) -> &'static str {
+        match self {
+            Display::Comfortable => "Std",
+            Display::Compact => "Dense",
+            Display::Cover => "Cover",
+            Display::Panorama => "Pano",
+            Display::List => "List",
+        }
     }
 }
 
@@ -335,6 +342,7 @@ pub(super) enum CardSize {
 }
 
 impl CardSize {
+    #[cfg(test)]
     pub(super) const ALL: [CardSize; 3] = [CardSize::Small, CardSize::Normal, CardSize::Large];
 
     pub(super) fn key(self) -> &'static str {

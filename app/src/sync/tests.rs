@@ -1588,6 +1588,7 @@ use std::sync::Arc;
                     display: "compact".into(),
                     size: "small".into(),
                     query: "tag:action".into(),
+                    ..Default::default()
                 },
                 crate::store::LibraryPreset {
                     id: 7,

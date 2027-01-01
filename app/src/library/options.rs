@@ -81,12 +81,77 @@ impl Group {
 }
 
 impl Library {
-    pub(super) fn group_bar(&self, cx: &mut Context<Self>) -> AnyElement {
-        let mut row = div().flex().flex_wrap().items_center().gap(u(6.))
-            .child(Self::section_title("GROUP"))
-            .children(Group::ALL.map(|g| crate::ui::scope_tab(g.label(), g.label(), None, self.group == g)
+    /// Compact square `Group: Categories ▾` dropdown (`Lab v2` Toolbar `A+3-R`).
+    pub(super) fn group_menu(&self, cx: &mut Context<Self>) -> AnyElement {
+        let open = self.group_open;
+        let r = crate::design::resolved();
+        let button = div()
+            .id("group-btn")
+            .h(u(crate::ui::CHIP_H))
+            .px(u(10.))
+            .rounded(u(r.radii.btn))
+            .when(r.edge_style != crate::design::EdgeStyle::SolidFill, |d| {
+                d.border_1().border_color(crate::ui::control_border_color(&r))
+            })
+            .bg(rgb(theme::surface()))
+            .flex()
+            .items_center()
+            .gap(u(5.))
+            .cursor_pointer()
+            .hover(|s| s.bg(rgb(theme::hover())))
+            .text_size(u(12.))
+            .child(div().text_color(rgb(theme::muted())).child("Group:"))
+            .child(div().font_weight(FontWeight::MEDIUM).text_color(rgb(theme::text())).child(self.group.label()))
+            .child(
+                gpui::svg()
+                    .path("icons/chevron.svg")
+                    .flex_none()
+                    .size(u(11.))
+                    .text_color(rgb(theme::muted()))
+                    .when(open, |d| d.with_transformation(gpui::Transformation::rotate(gpui::radians(std::f32::consts::PI)))),
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                let just_closed = this.group_closed.is_some_and(|t| t.elapsed() < Duration::from_millis(300));
+                this.group_open = !this.group_open && !just_closed;
+                this.sort_open = false;
+                this.display_open = false;
+                this.filter_open = false;
+                this.tools_open = false;
+                cx.notify();
+            }));
+        let current = self.group;
+        let panel = crate::ui::apply_overlay_rim_stateful(
+            div()
+                .id("group-menu")
+                .mt(u(6.))
+                .w(u(156.))
+                .p(u(5.))
+                .rounded(u(r.radii.ctrl))
+                .bg(rgb(theme::surface()))
+                .shadow_lg()
+                .occlude(),
+            &r,
+        )
+        .children(Group::ALL.map(|g| {
+            let on = g == current;
+            div()
+                .id(SharedString::from(format!("grp-opt-{}", g.label())))
+                .px(u(10.))
+                .py(u(7.))
+                .rounded(u(r.radii.btn))
+                .flex()
+                .items_center()
+                .justify_between()
+                .text_size(u(12.5))
+                .cursor_pointer()
+                .text_color(rgb(if on { theme::accent_text() } else { theme::body() }))
+                .when(on, |d| d.bg(rgb(theme::hover())).font_weight(FontWeight::MEDIUM))
+                .hover(|d| d.bg(rgb(theme::hover())).text_color(rgb(if on { theme::accent_text() } else { theme::text() })))
+                .child(g.label())
+                .when(on, |d| d.child(gpui::svg().path("icons/check.svg").size(u(11.)).text_color(rgb(theme::accent_text()))))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.group = g;
+                    this.group_open = false;
                     this.shelf_dirty = true;
                     this.built_view = None;
                     this.group_key.clear();
@@ -98,87 +163,111 @@ impl Library {
                     this.groups_scroll.set_offset(Default::default());
                     this.store.update(cx, |s, cx| s.edit_view(cx, |p| p.library_options.group = g.label().into()));
                     cx.notify();
-                }))));
-        if matches!(self.group, Group::Sources | Group::Status) {
-            let mut counts: HashMap<(&str, &str), usize> = HashMap::new();
-            let store = self.store.read(cx);
-            for s in &self.series[..self.library_len] {
-                if self.is_hidden(s, cx) { continue }
-                let status = store.effective_status(&s.source, s.url(), s.manga["status"].as_i64());
-                let key = self.group.key_with_status(s, status);
-                let label = if self.group == Group::Sources { s.source_name.as_str() } else { key };
-                *counts.entry((label, key)).or_insert(0usize) += 1;
-            }
-            let mut sorted: Vec<((&str, &str), usize)> = counts.into_iter().collect();
-            sorted.sort_by(|a, b| crate::chapter_num::natural_cmp(a.0.0, b.0.0).then_with(|| a.0.1.cmp(b.0.1)));
-            let total: usize = sorted.iter().map(|(_, n)| *n).sum();
-            let buttons = std::iter::once((("All", ""), total)).chain(sorted)
-                .enumerate().map(|(i, ((label, key), n))| {
-                    let key = key.to_owned();
-                    crate::ui::scope_tab(("group-choice", i), label, Some(n), self.group_key == key)
-                        .flex_none().on_click(cx.listener(move |this, _, _, cx| {
-                            this.group_key = key.clone();
-                            this.shelf_dirty = true;
-                            this.built_view = None;
-                            this.relayout = true;
-                            cx.notify();
-                        }))
-                });
-            let show_groups_arrow = self.groups_scroll.max_offset().x > px(4.);
-            row = row.child(
-                div()
-                    .relative()
-                    .w_full()
-                    .child(
-                        div()
-                            .id("groups")
-                            .w_full()
-                            .flex()
-                            .gap(u(4.))
-                            .overflow_x_scroll()
-                            .restrict_scroll_to_axis()
-                            .track_scroll(&self.groups_scroll)
-                            .when(show_groups_arrow, |d| d.pr(u(32.)))
-                            .children(buttons),
-                    )
-                    .when(show_groups_arrow, |d| {
-                        d.child(
-                            div()
-                                .id("groups-next")
-                                .absolute()
-                                .top_0()
-                                .bottom_0()
-                                .right_0()
-                                .w(u(28.))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .bg(gpui::linear_gradient(
-                                    90.,
-                                    gpui::linear_color_stop(theme::with_alpha(theme::bg(), 0x00), 0.),
-                                    gpui::linear_color_stop(rgb(theme::bg()), 0.55),
-                                ))
-                                .cursor_pointer()
-                                .child(
-                                    gpui::svg()
-                                        .path("icons/chevron.svg")
-                                        .size(u(12.))
-                                        .text_color(rgb(theme::body()))
-                                        .with_transformation(gpui::Transformation::rotate(gpui::radians(-std::f32::consts::FRAC_PI_2))),
-                                )
-                                .tooltip(|_, cx| cx.new(|_| crate::Tip("Scroll sources".into())).into())
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    let cur = f32::from(this.groups_scroll.offset().x);
-                                    let max_x = f32::from(this.groups_scroll.max_offset().x);
-                                    let next = (cur - 220.).max(-max_x);
-                                    this.groups_scroll.set_offset(point(px(next), px(0.)));
-                                    cx.notify();
-                                })),
-                        )
-                    }),
-            );
+                }))
+        }))
+        .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+            this.group_open = false;
+            this.group_closed = Some(Instant::now());
+            cx.notify();
+        }));
+        div()
+            .flex_none()
+            .relative()
+            .child(button)
+            .when(open, |d| {
+                let panel = gpui::anchored().anchor(gpui::Anchor::TopLeft).snap_to_window_with_margin(u(8.)).child(panel);
+                d.child(div().absolute().left_0().top(u(crate::ui::CHIP_H + 4.)).child(gpui::deferred(panel).with_priority(2)))
+            })
+            .into_any_element()
+    }
+
+    /// Horizontal sub-row of `Sources` or `Status` group chips when active.
+    pub(super) fn group_choices_row(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !matches!(self.group, Group::Sources | Group::Status) {
+            return None;
         }
-        row.into_any_element()
+        let mut counts: HashMap<(&str, &str), usize> = HashMap::new();
+        let store = self.store.read(cx);
+        for s in &self.series[..self.library_len] {
+            if self.is_hidden(s, cx) { continue }
+            let status = store.effective_status(&s.source, s.url(), s.manga["status"].as_i64());
+            let key = self.group.key_with_status(s, status);
+            let label = if self.group == Group::Sources { s.source_name.as_str() } else { key };
+            *counts.entry((label, key)).or_insert(0usize) += 1;
+        }
+        let mut sorted: Vec<((&str, &str), usize)> = counts.into_iter().collect();
+        sorted.sort_by(|a, b| crate::chapter_num::natural_cmp(a.0.0, b.0.0).then_with(|| a.0.1.cmp(b.0.1)));
+        let total: usize = sorted.iter().map(|(_, n)| *n).sum();
+        let hide_counts = store.prefs().library_options.hide_cat_counts;
+        let buttons = std::iter::once((("All", ""), total)).chain(sorted)
+            .enumerate().map(|(i, ((label, key), n))| {
+                let key = key.to_owned();
+                crate::ui::scope_tab_underline(("group-choice", i), None, label, (!hide_counts).then_some(n), self.group_key == key)
+                    .flex_none().on_click(cx.listener(move |this, _, _, cx| {
+                        this.group_key = key.clone();
+                        this.shelf_dirty = true;
+                        this.built_view = None;
+                        this.relayout = true;
+                        cx.notify();
+                    }))
+            });
+        let show_groups_arrow = self.groups_scroll.max_offset().x > px(4.);
+        Some(
+            div()
+                .relative()
+                .w_full()
+                .border_b_1()
+                .border_color(rgb(theme::rule()))
+                .child(
+                    div()
+                        .id("groups")
+                        .w_full()
+                        .flex()
+                        .gap(u(4.))
+                        .overflow_x_scroll()
+                        .restrict_scroll_to_axis()
+                        .track_scroll(&self.groups_scroll)
+                        .when(show_groups_arrow, |d| d.pr(u(44.)))
+                        .children(buttons),
+                )
+                .when(show_groups_arrow, |d| {
+                    d.child(
+                        div()
+                            .id("groups-next")
+                            .absolute()
+                            .top_0()
+                            .bottom_0()
+                            .right_0()
+                            .w(u(42.))
+                            .pr(u(6.))
+                            .flex()
+                            .items_center()
+                            .justify_end()
+                            .bg(gpui::linear_gradient(
+                                90.,
+                                gpui::linear_color_stop(theme::with_alpha(theme::bg(), 0x00), 0.),
+                                gpui::linear_color_stop(rgb(theme::bg()), 0.48),
+                            ))
+                            .cursor_pointer()
+                            .child(
+                                gpui::svg()
+                                    .path("icons/chevron.svg")
+                                    .size(u(12.))
+                                    .text_color(rgb(theme::body()))
+                                    .with_transformation(gpui::Transformation::rotate(gpui::radians(-std::f32::consts::FRAC_PI_2))),
+                            )
+                            .tooltip(|_, cx| cx.new(|_| crate::Tip("Scroll sources".into())).into())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let cur = f32::from(this.groups_scroll.offset().x);
+                                let max_x = f32::from(this.groups_scroll.max_offset().x);
+                                let next = (cur - 220.).max(-max_x);
+                                this.groups_scroll.set_offset(point(px(next), px(0.)));
+                                cx.notify();
+                            })),
+                    )
+                })
+                .into_any_element(),
+        )
     }
 
     pub(super) fn is_hidden(&self, s: &Series, cx: &App) -> bool {
@@ -267,6 +356,7 @@ impl Library {
         self.reversed = preset.reversed;
         self.display = Display::from_key(&preset.display);
         self.card_size = CardSize::from_key(&preset.size);
+        self.cards = preset.cards.clone();
         self.filter = Filters::parse(&preset.filter);
         self.filter_or = preset.filter_or;
         self.tracker_statuses = preset.tracker_statuses.clone();
@@ -292,44 +382,104 @@ impl Library {
         self.save_view(cx);
     }
 
-    fn columns(&mut self, count: usize, cx: &mut Context<Self>) {
+    pub(super) fn columns(&mut self, count: usize, cx: &mut Context<Self>) {
         if self.cards.columns != count {
             self.cards.columns = count;
             self.save_view(cx);
         }
     }
 
-    pub(super) fn card_options(&self, cx: &mut Context<Self>) -> AnyElement {
-        let count = self.cards.columns.min(10);
-        let separate = self.store.read(cx).prefs().library_options.separate_views;
-        let toggle = |name: &'static str, on, edit: fn(&mut CardOptions)| {
-            crate::ui::filter_chip_compact(name, name, on).on_click(cx.listener(move |this, _, _, cx| {
-                edit(&mut this.cards);
-                this.save_view(cx);
-            }))
+    pub(super) fn auto_col_count(&self) -> usize {
+        let gap = self.cards.gap_px();
+        if self.card_size == CardSize::Large {
+            grid(self.width, PAD, gap, self.card_size.width()).0
+        } else {
+            grid_capped(self.width, PAD, gap, self.card_size.width(), 198.).0
+        }
+    }
+
+    pub(super) fn display_changed_count(&self, cx: &App) -> usize {
+        let p = self.store.read(cx).prefs();
+        let c = &self.cards;
+        let lo = &p.library_options;
+        usize::from(self.display != Display::Comfortable)
+            + usize::from(self.card_size != CardSize::Normal)
+            + usize::from(c.columns != 0)
+            + usize::from(c.title_lines != 0 && c.title_lines != 2)
+            + usize::from(!c.aspect.is_empty())
+            + usize::from(!c.gap.is_empty())
+            + usize::from(!c.card_style.is_empty())
+            + usize::from(!c.badge_pos.is_empty())
+            + usize::from(c.show_progress_bar)
+            + usize::from(c.hide_caught_up_pill)
+            + usize::from(c.dim_done)
+            + usize::from(c.show_tracked_badge)
+            + usize::from(c.show_local_badge)
+            + usize::from(c.resume_button)
+            + usize::from(c.hide_subtitle)
+            + usize::from(lo.hide_cr_shelf)
+            + usize::from(lo.hide_cat_counts)
+            + usize::from(p.show_empty_categories)
+            + usize::from(p.hide_unread_badge)
+            + usize::from(p.download_badge)
+            + usize::from(p.show_source_badge)
+            + usize::from(p.show_lang_badge)
+            + usize::from(p.show_status_badge)
+            + usize::from(p.library_count_mode == "total")
+            + usize::from(!p.scanlator_display.is_empty())
+            + usize::from(p.card_glow_off)
+            + usize::from(p.card_glow_source == "accent")
+    }
+
+    pub(super) fn reset_display_options(&mut self, cx: &mut Context<Self>) {
+        self.display = Display::Comfortable;
+        self.card_size = CardSize::Normal;
+        self.cards = CardOptions::default();
+        self.store.update(cx, |s, cx| {
+            s.edit_prefs(cx, |p| {
+                p.hide_unread_badge = false;
+                p.download_badge = false;
+                p.show_source_badge = false;
+                p.show_lang_badge = false;
+                p.show_status_badge = false;
+                p.library_count_mode.clear();
+                p.scanlator_display.clear();
+                p.show_empty_categories = false;
+                p.card_glow_off = false;
+                p.card_glow_source.clear();
+                p.library_options.hide_cr_shelf = false;
+                p.library_options.hide_cat_counts = false;
+            });
+        });
+        self.save_view(cx);
+    }
+
+    pub(super) fn display_layout_icon(d: Display, color: u32) -> AnyElement {
+        let box_el = |w: f32, h: f32, r: f32| div().w(u(w)).h(u(h)).rounded(u(r)).bg(rgb(color));
+        let inner = match d {
+            Display::Comfortable => div()
+                .flex()
+                .flex_col()
+                .gap(u(2.))
+                .child(div().flex().gap(u(2.)).child(box_el(6., 6., 1.5)).child(box_el(6., 6., 1.5)))
+                .child(div().flex().gap(u(2.)).child(box_el(6., 6., 1.5)).child(box_el(6., 6., 1.5))),
+            Display::Compact => div()
+                .flex()
+                .flex_col()
+                .gap(u(1.5))
+                .child(div().flex().gap(u(1.5)).child(box_el(4., 5., 1.)).child(box_el(4., 5., 1.)).child(box_el(4., 5., 1.)))
+                .child(div().flex().gap(u(1.5)).child(box_el(4., 5., 1.)).child(box_el(4., 5., 1.)).child(box_el(4., 5., 1.))),
+            Display::Cover => div().child(box_el(13., 14., 2.)),
+            Display::Panorama => div().flex().flex_col().gap(u(2.)).child(box_el(16., 6., 1.5)).child(box_el(16., 6., 1.5)),
+            Display::List => div()
+                .flex()
+                .flex_col()
+                .gap(u(2.5))
+                .child(box_el(15., 2., 1.))
+                .child(box_el(15., 2., 1.))
+                .child(box_el(15., 2., 1.)),
         };
-        div().flex().flex_col().gap(u(6.))
-            .when(self.display != Display::List, |d| d
-                .child(div().flex().justify_between().items_center()
-                    .child(div().text_size(u(12.)).child("Items per row"))
-                    .child(crate::ui::filter_chip_compact("auto-cols", "Auto", count == 0).on_click(cx.listener(|this, _, _, cx| this.columns(0, cx)))))
-                .child(div().flex().rounded(u(crate::design::resolved().radii.btn)).overflow_hidden().bg(rgb(theme::hover()))
-                    .children((1..=10).map(|n| div().id(("columns", n)).flex_1().h(u(26.)).cursor_pointer()
-                        .flex().justify_center().items_center().text_size(u(11.))
-                        .when(n <= count, |d| d.bg(rgb(theme::accent())).text_color(rgb(theme::on(theme::accent()))))
-                        .child(n.to_string())
-                        .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| this.columns(n, cx)))
-                        .on_mouse_move(cx.listener(move |this, ev: &gpui::MouseMoveEvent, _, cx| {
-                            if ev.dragging() { this.columns(n, cx) }
-                        })))))
-                .child(toggle("Cover play button", self.cards.resume_button, |o| o.resume_button = !o.resume_button)))
-            .child(toggle("Hide subtitle", self.cards.hide_subtitle, |o| o.hide_subtitle = !o.hide_subtitle))
-            .child(crate::ui::filter_chip_compact("separate-views", "Per-category sort, filter & display", separate)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.store.update(cx, |s, cx| s.edit_view(cx, |p| p.library_options.separate_views = !separate));
-                    cx.notify();
-                })))
-            .into_any_element()
+        div().h(u(16.)).flex().items_center().justify_center().child(inner).into_any_element()
     }
 }
 

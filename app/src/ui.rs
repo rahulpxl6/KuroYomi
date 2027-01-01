@@ -1586,17 +1586,6 @@ pub fn scope_tab(
     scope_tab_inner(id, None, label.into(), count, on)
 }
 
-/// Scope / navigation tab with a leading bundled SVG icon (replaces missing symbol glyphs).
-pub fn scope_tab_icon(
-    id: impl Into<ElementId>,
-    icon_path: &'static str,
-    label: impl Into<SharedString>,
-    count: Option<usize>,
-    on: bool,
-) -> Stateful<Div> {
-    scope_tab_inner(id, Some(icon_path), label.into(), count, on)
-}
-
 fn scope_tab_inner(
     id: impl Into<ElementId>,
     icon_path: Option<&'static str>,
@@ -1670,6 +1659,70 @@ fn scope_tab_inner(
                     .right(u(10.))
                     .h(u(2.))
                     .when(r.radius_scale > 0.0, |d| d.rounded_full())
+                    .bg(rgb(theme::accent())),
+            )
+        })
+}
+
+/// Clean bottom-underline category tab for `Lab v2` Library Toolbar `A+3-R`.
+/// Sits flush on the row's bottom hairline with zero box background.
+pub fn scope_tab_underline(
+    id: impl Into<ElementId>,
+    icon_path: Option<&'static str>,
+    label: impl Into<SharedString>,
+    count: Option<usize>,
+    on: bool,
+) -> Stateful<Div> {
+    let label: SharedString = label.into();
+    div()
+        .id(id)
+        .relative()
+        .flex_none()
+        .max_w_full()
+        .h(u(34.))
+        .px(u(9.))
+        .pb(u(2.))
+        .flex()
+        .items_center()
+        .gap(u(6.))
+        .font_family(fonts::sans())
+        .text_size(u(12.5))
+        .cursor_pointer()
+        .when(on, |d| {
+            d.text_color(rgb(theme::text())).font_weight(FontWeight::SEMIBOLD)
+        })
+        .when(!on, |d| {
+            d.text_color(rgb(theme::muted()))
+                .hover(|s| s.text_color(rgb(theme::text())))
+        })
+        .when_some(icon_path, |d, path| {
+            d.child(
+                gpui::svg()
+                    .path(path)
+                    .flex_none()
+                    .size(u(11.))
+                    .text_color(rgb(if on { theme::accent_text() } else { theme::faint() })),
+            )
+        })
+        .child(div().min_w_0().truncate().child(label))
+        .when_some(count, |d, n| {
+            d.child(
+                div()
+                    .flex_none()
+                    .font_family(fonts::mono())
+                    .text_size(u(11.))
+                    .text_color(rgb(if on { theme::accent_text() } else { theme::faint() }))
+                    .child(n.to_string()),
+            )
+        })
+        .when(on, |d| {
+            d.child(
+                div()
+                    .absolute()
+                    .bottom(u(0.))
+                    .left(u(6.))
+                    .right(u(6.))
+                    .h(u(2.))
                     .bg(rgb(theme::accent())),
             )
         })

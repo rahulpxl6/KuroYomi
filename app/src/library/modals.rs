@@ -173,6 +173,7 @@ impl Library {
             filter_or: self.filter_or,
             tracker_statuses: self.tracker_statuses.clone(),
             query: combined_query,
+            cards: self.cards.clone(),
         };
         self.preset_err.clear();
         self.store.update(cx, |s, cx| {

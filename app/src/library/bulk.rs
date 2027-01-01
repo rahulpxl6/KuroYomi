@@ -435,7 +435,12 @@ impl Library {
                 cx.notify();
             })))
             .when(n > 0, |d| {
+                let armed_rm = self.bulk_confirm == Some("remove");
                 d.child(div().my(u(3.)).h(px(1.)).bg(rgb(theme::rule())))
+                    .child(menu_btn("bulk-upd", "Update".into(), false, false).on_click(cx.listener(|this, _, _, cx| {
+                        this.bulk_more_open = false;
+                        this.bulk_update(cx);
+                    })))
                     .child(menu_btn("bulk-mig", "Migrate".into(), false, false).on_click(cx.listener(|this, _, _, cx| {
                         this.bulk_more_open = false;
                         this.bulk_migrate(cx);
@@ -472,6 +477,16 @@ impl Library {
                         this.bulk_confirm_task = None;
                         this.bulk_delete_downloads(cx);
                     })))
+                    .child(menu_btn("bulk-rm", if armed_rm { "Confirm remove?" } else { "Remove" }.into(), armed_rm, true).on_click(cx.listener(|this, _, _, cx| {
+                        if this.bulk_confirm != Some("remove") {
+                            this.arm_bulk_confirm("remove", cx);
+                            return;
+                        }
+                        this.bulk_more_open = false;
+                        this.bulk_confirm = None;
+                        this.bulk_confirm_task = None;
+                        this.bulk_remove(cx);
+                    })))
             })
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 this.bulk_more_open = false;
@@ -483,8 +498,8 @@ impl Library {
         let dock = crate::ui::bulk_dock("bulk-bar")
             .child(div().px(u(6.)).font_family(crate::fonts::mono()).text_size(u(12.)).text_color(rgb(theme::accent_text())).child(format!("{n} selected")))
             .when(has_sel, |d| {
-                d.child(crate::ui::action_button_compact("bulk-read", "Mark read", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| this.bulk_mark(true, cx))))
-                    .child(crate::ui::action_button_compact("bulk-unread", "Mark unread", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| this.bulk_mark(false, cx))))
+                d.child(crate::ui::action_button_compact("bulk-read", "Read", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| this.bulk_mark(true, cx))))
+                    .child(crate::ui::action_button_compact("bulk-unread", "Unread", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| this.bulk_mark(false, cx))))
                     .when(has_cats, |d| {
                         d.child(crate::ui::action_button_compact("bulk-cats", "Categories", if self.bulk_cat_open { crate::ui::ButtonTone::AccentText } else { crate::ui::ButtonTone::Secondary }).on_click(cx.listener(|this, _, _, cx| {
                             this.bulk_cat_open = !this.bulk_cat_open;
@@ -492,20 +507,7 @@ impl Library {
                             cx.notify();
                         })))
                     })
-                    .child(crate::ui::action_button_compact("bulk-dl", "Download", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| this.bulk_download(cx))))
-                    .child(crate::ui::action_button_compact("bulk-upd", "Update", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| this.bulk_update(cx))))
-                    .child({
-                        let armed = self.bulk_confirm == Some("remove");
-                        crate::ui::confirm_button_compact("bulk-rm", "Remove", "Confirm remove?", armed).on_click(cx.listener(|this, _, _, cx| {
-                            if this.bulk_confirm != Some("remove") {
-                                this.arm_bulk_confirm("remove", cx);
-                                return;
-                            }
-                            this.bulk_confirm = None;
-                            this.bulk_confirm_task = None;
-                            this.bulk_remove(cx);
-                        }))
-                    })
+                    .child(crate::ui::action_button_compact("bulk-dl", "Download", crate::ui::ButtonTone::Primary).on_click(cx.listener(|this, _, _, cx| this.bulk_download(cx))))
             })
             .child(crate::ui::action_button_compact("bulk-more", "More", if self.bulk_more_open { crate::ui::ButtonTone::AccentText } else { crate::ui::ButtonTone::Secondary })
                 .child(gpui::svg().path("icons/chevron.svg").size(u(11.)).text_color(rgb(if self.bulk_more_open { theme::accent_text() } else { theme::body() })))
@@ -514,7 +516,7 @@ impl Library {
                 this.bulk_cat_open = false;
                 cx.notify();
             })))
-            .child(crate::ui::action_button_compact("bulk-cancel", "Done", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| this.clear_bulk(cx))))
+            .child(crate::ui::action_button_compact("bulk-cancel", "Done", crate::ui::ButtonTone::Ghost).on_click(cx.listener(|this, _, _, cx| this.clear_bulk(cx))))
             .children(cat_menu)
             .children(more_menu);
         if top_strip {
