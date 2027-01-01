@@ -2438,11 +2438,24 @@ pub fn with_context<R>(f: impl FnOnce(&mut wry::WebContext) -> R) -> R {
     })
 }
 
+/// Converts the active theme background (`0xRRGGBB`) to opaque `wry::RGBA` for WebView creation/updates.
+pub fn theme_bg_rgba() -> (u8, u8, u8, u8) {
+    let c = crate::theme::bg();
+    (((c >> 16) & 0xFF) as u8, ((c >> 8) & 0xFF) as u8, (c & 0xFF) as u8, 255)
+}
+
 /// Every WebView Nano makes starts here. WebView2 refuses a second view whose browser options differ.
 pub fn builder(context: &mut wry::WebContext) -> wry::WebViewBuilder<'_> {
-    let builder = wry::WebViewBuilder::new_with_web_context(context);
+    let builder = wry::WebViewBuilder::new_with_web_context(context)
+        .with_background_color(theme_bg_rgba());
     #[cfg(windows)]
-    let builder = wry::WebViewBuilderExtWindows::with_additional_browser_args(builder, native::BROWSER_ARGS);
+    let builder = {
+        let th = if crate::theme::is_light() { wry::Theme::Light } else { wry::Theme::Dark };
+        wry::WebViewBuilderExtWindows::with_theme(
+            wry::WebViewBuilderExtWindows::with_additional_browser_args(builder, native::BROWSER_ARGS),
+            th,
+        )
+    };
     builder
 }
 

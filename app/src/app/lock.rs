@@ -23,10 +23,19 @@ impl Root {
         self.lock_failures = failures;
         self.lock_retry_at = if retry_at_ms > 0 {
             let rem_ms = retry_at_ms.saturating_sub(store::now_ms()).clamp(0, 300_000) as u64;
-            (rem_ms > 0).then(|| std::time::Instant::now() + std::time::Duration::from_millis(rem_ms))
+            if rem_ms > 0 {
+                let secs = rem_ms.div_ceil(1000);
+                self.lock_err = format!("Too many wrong attempts. Try again in {secs}s.");
+                Some(std::time::Instant::now() + std::time::Duration::from_millis(rem_ms))
+            } else {
+                None
+            }
         } else {
             None
         };
+        if self.lock_retry_at.is_some() {
+            self.start_lock_backoff_ticker(cx);
+        }
         crate::discord::clear();
         if let Some((reader, _)) = self.reader.as_ref() {
             reader.update(cx, |r, _| r.pause_auto_scroll());
@@ -312,16 +321,20 @@ impl Root {
         let pad_locked = self.lock_busy || backing_off;
         let keypad_3x4 = (pin_focus_variant && has_pin).then(|| {
             type KeyAct = Box<dyn Fn(&mut Root, &mut Window, &mut Context<Root>)>;
-            let key_btn = |id: SharedString, lbl: &'static str, on_act: KeyAct| {
+            let key_btn = |id: SharedString, lbl: &'static str, allow_during_backoff: bool, on_act: KeyAct| {
+                let disabled = self.lock_busy || (backing_off && !allow_during_backoff);
                 ui::action_button_compact(id, lbl, ui::ButtonTone::Secondary)
                     .flex_1()
                     .h(u(38.))
                     .justify_center()
                     .font_family(fonts::mono())
                     .text_size(u(14.))
-                    .when(pad_locked, |b| b.opacity(0.5))
+                    .when(disabled, |b| b.opacity(0.5))
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        if this.lock_busy || this.lock_retry_at.is_some_and(|u| u > std::time::Instant::now()) {
+                        if this.lock_busy
+                            || (!allow_during_backoff
+                                && this.lock_retry_at.is_some_and(|u| u > std::time::Instant::now()))
+                        {
                             return;
                         }
                         on_act(this, window, cx);
@@ -332,6 +345,7 @@ impl Root {
                     key_btn(
                         SharedString::from(format!("lock-pad-{dig}")),
                         dig,
+                        false,
                         Box::new(move |this, _, cx| {
                             this.lock_pin.update(cx, |i, cx| {
                                 if i.text.chars().filter(|c| !c.is_whitespace()).count() < 10 {
@@ -360,6 +374,7 @@ impl Root {
                             key_btn(
                                 "lock-pad-hello".into(),
                                 "Hello",
+                                true,
                                 Box::new(|this, window, cx| {
                                     let hwnd = security::window_hwnd(window);
                                     this.unlock_with_hello(hwnd, cx);
@@ -369,6 +384,7 @@ impl Root {
                             key_btn(
                                 "lock-pad-clear".into(),
                                 "Clear",
+                                true,
                                 Box::new(|this, _, cx| {
                                     this.lock_pin.update(cx, |i, cx| i.clear(cx));
                                     cx.notify();
@@ -378,29 +394,44 @@ impl Root {
                         .child(key_btn(
                             "lock-pad-0".into(),
                             "0",
+                            false,
                             Box::new(|this, _, cx| {
                                 this.lock_pin.update(cx, |i, cx| {
-                                    if i.text.chars().count() < 10 {
+                                    if i.text.chars().filter(|c| !c.is_whitespace()).count() < 10 {
                                         i.set_text(format!("{}0", i.text), cx);
                                     }
                                 });
                                 cx.notify();
                             }),
                         ))
-                        .child(key_btn(
-                            "lock-pad-bk".into(),
-                            "⌫",
-                            Box::new(|this, _, cx| {
-                                this.lock_pin.update(cx, |i, cx| {
-                                    let mut s = i.text.clone();
-                                    s.pop();
-                                    i.set_text(s, cx);
-                                });
-                                cx.notify();
-                            }),
-                        )),
+                        .child(
+                            ui::action_button_compact("lock-pad-bk", "", ui::ButtonTone::Secondary)
+                                .flex_1()
+                                .h(u(38.))
+                                .justify_center()
+                                .tooltip(|_, cx| cx.new(|_| crate::Tip("Backspace".into())).into())
+                                .when(self.lock_busy, |b| b.opacity(0.5))
+                                .child(
+                                    gpui::svg()
+                                        .path("icons/backspace.svg")
+                                        .size(u(16.))
+                                        .text_color(rgb(theme::body())),
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if this.lock_busy {
+                                        return;
+                                    }
+                                    this.lock_pin.update(cx, |i, cx| {
+                                        let mut s = i.text.clone();
+                                        s.pop();
+                                        i.set_text(s, cx);
+                                    });
+                                    cx.notify();
+                                })),
+                        ),
                 )
         });
+        let _ = pad_locked;
         let or_divider = (hello_on && has_pin).then(|| {
             div()
                 .w_full()
@@ -418,12 +449,17 @@ impl Root {
                 .absolute()
                 .inset_0()
                 .bg(rgb(theme::bg()))
-                .flex()
-                .items_center()
-                .justify_center()
-                .p(u(24.))
+                .overflow_y_scroll()
                 .child(
-                    ui::app_lock_card(&d)
+                    div()
+                        .w_full()
+                        .min_h_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .p(u(24.))
+                        .child(
+                            ui::app_lock_card(&d)
                         // Emblem + title + status badge + optional count (hidden in stealth mode).
                         .child(
                             div()
@@ -600,6 +636,7 @@ impl Root {
                                 }),
                         ),
                 ),
+            ),
         )
     }
 }

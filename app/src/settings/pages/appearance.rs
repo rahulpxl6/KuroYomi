@@ -34,6 +34,8 @@ impl Settings {
             .collect();
 
         let r_design = design::resolved();
+        let narrow = crate::content_width(window) / crate::zoom().max(0.5) < 780.;
+        let theme_cols = if narrow { 2 } else { 3 };
         let show_add_custom_tile = filter != ThemeFilter::Light;
         let theme_items: Vec<Option<&theme::Theme>> = filtered_themes
             .iter()
@@ -41,11 +43,12 @@ impl Settings {
             .map(Some)
             .chain(show_add_custom_tile.then_some(None))
             .collect();
-        let theme_rows = theme_items.chunks(3).map(|chunk| {
-            let pad = 3usize.saturating_sub(chunk.len());
+        let theme_rows = theme_items.chunks(theme_cols).map(|chunk| {
+            let pad = theme_cols.saturating_sub(chunk.len());
             div()
                 .w_full()
                 .flex()
+                .flex_wrap()
                 .gap(u(12.))
                 .children(chunk.iter().map(|entry| {
                     let Some(t) = entry else {
@@ -1407,7 +1410,7 @@ impl Settings {
                 self.tracked_row(schema::ids::APP_ACCENT, accent_picker),
                 self.tracked_row(schema::ids::APP_CUSTOM_THEME, custom_editor),
             ])),
-            section("Design Studio", "Customize presets, surfaces, and live UI styles without restarting.", one(self.tracked_row(schema::ids::APP_DESIGN_STUDIO, design_card))),
+            section("Layout & styling", "Customize presets, surfaces, and live UI styles without restarting.", one(self.tracked_row(schema::ids::APP_DESIGN_STUDIO, design_card))),
             section("Card glow", "Ambient 125° inner wash on Continue Reading and card grids (mirrored in Library Display Menu).", many(glow_rows)),
             section("KuroYomi Logo Studio", "Mix 12 HD icon designs with 24 Japanese kanji marks — updates sidebar, About, App Lock, and taskbar live.", many(vec![
                 icon_cards,

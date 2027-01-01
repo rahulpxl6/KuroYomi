@@ -130,28 +130,34 @@ impl Settings {
                         let copy_uri = uri.clone();
                         let qr_view = match crate::qr::encode(&uri) {
                             Ok(mat) => {
-                                let cell = f32::from(u(4.0));
-                                let quiet = 4.0 * cell;
-                                let side = mat.size as f32 * cell;
-                                let rows = (0..mat.size).map(|y| {
-                                    div().flex().children((0..mat.size).map(|x| {
-                                        div().size(gpui::px(cell)).bg(rgb(if mat.get(x, y) { 0x000000 } else { 0xFFFFFF }))
-                                    }))
-                                });
+                                let cell_px = (f32::from(u(4.0)).round() as usize).max(3);
+                                let cache_key = format!("{cell_px}:{uri}");
+                                let img_arc = if let Some((k, cached)) = self.qr_cache.as_ref()
+                                    && k == &cache_key
+                                {
+                                    cached.clone()
+                                } else {
+                                    let (w_px, h_px, buf) = mat.to_rgba(4, cell_px);
+                                    let rgba = image::RgbaImage::from_raw(w_px, h_px, buf)
+                                        .expect("QR RGBA buffer length matches width * height * 4");
+                                    let rendered = std::sync::Arc::new(gpui::RenderImage::new(vec![image::Frame::new(rgba)]));
+                                    self.qr_cache = Some((cache_key, rendered.clone()));
+                                    rendered
+                                };
+                                let side_px = ((mat.size + 8) * cell_px) as f32;
                                 div()
-                                    .p(gpui::px(quiet))
                                     .rounded(u(crate::design::resolved().radii.ctrl))
                                     .bg(rgb(0xFFFFFF))
-                                    .w(gpui::px(side + 2.0 * quiet))
-                                    .flex()
-                                    .flex_col()
-                                    .children(rows)
+                                    .overflow_hidden()
+                                    .size(gpui::px(side_px))
+                                    .flex_none()
+                                    .child(gpui::img(img_arc).size(gpui::px(side_px)))
                                     .into_any_element()
                             }
                             Err(e) => error_line(&e).into_any_element(),
                         };
-                        let json_lbl = if self.qr_copied == Some("json") { "Copied!" } else { "Copy pairing JSON" };
-                        let uri_lbl = if self.qr_copied == Some("uri") { "Copied!" } else { "Copy URI" };
+                        let json_lbl = if self.qr_copied == Some("json") { "Copied JSON!" } else { "Copy pairing JSON" };
+                        let uri_lbl = if self.qr_copied == Some("uri") { "Copied URI!" } else { "Copy URI" };
                         div()
                             .flex()
                             .flex_wrap()
@@ -166,7 +172,34 @@ impl Settings {
                                     .flex_col()
                                     .gap(u(8.))
                                     .child(div().text_size(u(13.)).font_weight(FontWeight::MEDIUM).child("Pair another device"))
-                                    .child(div().text_size(u(12.)).text_color(rgb(theme::warning())).child("Warning: QR codes and copied payloads contain your API key in plaintext. Share only with your own device."))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_start()
+                                            .gap(u(8.))
+                                            .px(u(10.))
+                                            .py(u(8.))
+                                            .rounded(u(crate::design::resolved().radii.ctrl))
+                                            .bg(rgb(theme::warning_wash()))
+                                            .border_1()
+                                            .border_color(theme::with_alpha(theme::warning(), 0x55))
+                                            .child(
+                                                gpui::svg()
+                                                    .path("icons/warning.svg")
+                                                    .flex_none()
+                                                    .mt(u(1.))
+                                                    .size(u(14.))
+                                                    .text_color(rgb(theme::warning())),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .text_size(u(12.))
+                                                    .text_color(rgb(theme::warning()))
+                                                    .child("QR codes and copied payloads contain your API key in plaintext. Share only with your own device."),
+                                            ),
+                                    )
                                     .child(div().text_size(u(12.)).text_color(rgb(theme::muted())).child("Scan this syncyomi:// QR code or copy the pairing payload into your other device."))
                                     .child(
                                         div()

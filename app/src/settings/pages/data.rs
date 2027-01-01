@@ -443,18 +443,19 @@ impl Settings {
         };
         let storage = row(
             "Cover cache",
-            format!("Covers are kept for a week to avoid re-fetching. Manage or clear in Storage diagnostics above.{}", size_note(usage.as_ref().map(|u| u.covers_bytes))),
-            div()
-                .flex_none()
-                .font_family(fonts::mono())
-                .text_size(u(11.5))
-                .text_color(rgb(theme::faint()))
-                .child("Managed above"),
+            format!("Covers are kept for a week to avoid re-fetching.{}", size_note(usage.as_ref().map(|u| u.covers_bytes))),
+            div().child(
+                ui::action_button_compact("cover-cache-diag", "Diagnostics ↑", ButtonTone::Ghost)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.pending_scroll.set(Some((schema::ids::DATA_STORAGE_DIAG, 0)));
+                        cx.notify();
+                    })),
+            ),
         );
         let cap = self.store.read(cx).page_cache_mb();
         let pages = row(
             "Page cache",
-            format!("Read pages stay on disk up to the limit. Open or clear in Storage diagnostics above.{}", size_note(usage.as_ref().map(|u| u.pages_bytes))),
+            format!("Read pages stay on disk up to the limit.{}", size_note(usage.as_ref().map(|u| u.pages_bytes))),
             choice_group(
                 crate::page_cache::CAPS_MB
                     .into_iter()

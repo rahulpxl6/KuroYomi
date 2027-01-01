@@ -458,6 +458,15 @@ impl Root {
         library.update(cx, |l, cx| l.set_locked(start_locked, cx));
         let hello_auto = start_locked && store.read(cx).prefs().app_lock_hello;
         let saved_panel_width = store.read(cx).prefs().panel_width;
+        let initial_lock_err = if start_locked
+            && let Some(until) = saved_lock_retry_at
+            && let Some(rem) = until.checked_duration_since(std::time::Instant::now())
+        {
+            let secs = rem.as_secs().max(1);
+            format!("Too many wrong attempts. Try again in {secs}s.")
+        } else {
+            String::new()
+        };
         let mut root = Root {
             cache,
             store,
@@ -508,7 +517,7 @@ impl Root {
             locked: start_locked,
             last_activity: std::time::Instant::now(),
             lock_pin,
-            lock_err: String::new(),
+            lock_err: initial_lock_err,
             lock_busy: false,
             lock_hello_waiting: false,
             lock_show_pin_a: false,

@@ -385,7 +385,12 @@ pub(super) fn note_line(text: &str) -> gpui::Div {
         NoteTone::Warn => theme::warning(),
         NoteTone::Info => theme::muted(),
     };
-    div().text_size(u(12.5)).text_color(rgb(color)).child(text.to_string())
+    div()
+        .min_w_0()
+        .max_w_full()
+        .text_size(u(12.5))
+        .text_color(rgb(color))
+        .child(text.to_string())
 }
 
 pub(super) fn error_line(text: &str) -> gpui::Div {

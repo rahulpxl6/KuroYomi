@@ -408,9 +408,11 @@ impl Root {
             app_banner_bottom,
             show_lib_pill,
             lib_pill_bottom,
+            show_undo,
             undo_bottom,
             show_ext_banner,
             ext_banner_bottom,
+            show_check_pill,
             check_pill_bottom,
             toast_bottom,
         }

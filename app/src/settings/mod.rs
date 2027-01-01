@@ -200,6 +200,7 @@ pub enum SettingsPage {
 }
 
 impl SettingsPage {
+    #[cfg(test)]
     pub const ALL: [SettingsPage; 11] = [
         Self::Appearance,
         Self::Library,
@@ -488,6 +489,7 @@ pub struct Settings {
     qr_import_input: Entity<TextInput>,
     qr_note: String,
     qr_copied: Option<&'static str>,
+    qr_cache: Option<(String, std::sync::Arc<gpui::RenderImage>)>,
     auto_backup_note: String,
     update_installing: bool,
     update_install_note: String,
@@ -1006,6 +1008,7 @@ impl Settings {
             qr_import_input,
             qr_note: String::new(),
             qr_copied: None,
+            qr_cache: None,
             auto_backup_note: String::new(),
             update_installing: false,
             update_install_note: String::new(),
@@ -2585,11 +2588,138 @@ impl Render for Settings {
         let version_sub = version_subtitle();
         let q = self.search_query.clone();
         let narrow = crate::content_width(window) / crate::zoom().max(0.5) < 780.;
-        let rail_w = if narrow { 164. } else { RAIL_W };
+        let rail_w = if narrow { 176. } else { RAIL_W };
         let pane_pl = if narrow { 14. } else { 28. };
         let pane_pr = if narrow { 14. } else { PAD };
 
-        // Left category rail (Komikku-aligned 11 categories with KuroYomi kanji + subtitle).
+        // Left category rail (`Lab v2` Tab 13 `Var B`: 3 logical groups for exact 11 items, top-pane search `<780px`).
+        const RAIL_GROUPS: &[(&str, &[SettingsPage])] = &[
+            ("GENERAL", &[
+                SettingsPage::Appearance,
+                SettingsPage::Library,
+                SettingsPage::Reader,
+            ]),
+            ("SYNC & INTEGRATIONS", &[
+                SettingsPage::Downloads,
+                SettingsPage::Tracking,
+                SettingsPage::Connections,
+            ]),
+            ("SYSTEM", &[
+                SettingsPage::Browse,
+                SettingsPage::DataStorage,
+                SettingsPage::Security,
+                SettingsPage::Advanced,
+                SettingsPage::About,
+            ]),
+        ];
+        let rail_item = |pg: SettingsPage, cx: &mut Context<Self>| {
+            let on = q.is_empty() && pg == self.page;
+            let sub: SharedString = if pg == SettingsPage::About {
+                version_sub.clone().into()
+            } else {
+                pg.subtitle().into()
+            };
+            let rail_tip: SharedString = format!("{} — {}", pg.title(), sub).into();
+            let r_rail = crate::design::resolved();
+            let use_tick = matches!(r_rail.families.sidebar, crate::design::Variant::A | crate::design::Variant::D);
+            let bordered_active = on && matches!(
+                r_rail.sidebar_active_border,
+                crate::design::SidebarActiveBorder::NeutralLine | crate::design::SidebarActiveBorder::SoftAccentRim
+            );
+            div()
+                .id(("settings-page", pg.key()))
+                .relative()
+                .flex_none()
+                .h(u(r_rail.sidebar_row_height_px.max(if narrow { 36. } else { 44. })))
+                .px(u(if bordered_active { 9. } else { 10. }))
+                .py(u(if narrow { 4. } else { 6. }))
+                .rounded(u(r_rail.radii.ctrl))
+                .flex()
+                .items_center()
+                .gap(u(if narrow { 8. } else { 10. }))
+                .cursor_pointer()
+                .when(on, |d| {
+                    let d = d.bg(if use_tick {
+                        theme::wash_rgba(theme::accent())
+                    } else {
+                        rgb(theme::surface())
+                    });
+                    match r_rail.sidebar_active_border {
+                        crate::design::SidebarActiveBorder::NeutralLine => d.border_1().border_color(rgb(theme::line())),
+                        crate::design::SidebarActiveBorder::SoftAccentRim => d.border_1().border_color(theme::with_alpha(
+                            theme::accent(),
+                            (r_rail.max_accent_border_alpha * 255.).round() as u8,
+                        )),
+                        crate::design::SidebarActiveBorder::None => d,
+                    }
+                })
+                .when(!on, |d| d.hover(|s| s.bg(rgb(theme::hover()))))
+                .when(narrow, |d| {
+                    d.tooltip(move |_, cx| cx.new(|_| crate::Tip(rail_tip.clone())).into())
+                })
+                .when(on && use_tick, |d| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .left(u(0.))
+                            .top(u(9.))
+                            .bottom(u(9.))
+                            .w(u(3.))
+                            .when(r_rail.radius_scale > 0.0, |d| d.rounded_full())
+                            .bg(rgb(theme::accent())),
+                    )
+                })
+                .child(ja(pg.kanji(), on, false))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(u(1.))
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(u(if narrow { 13. } else { 13.5 }))
+                                .font_weight(if on { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
+                                .text_color(rgb(if on { theme::text() } else { theme::body() }))
+                                .child(pg.title()),
+                        )
+                        .when(!narrow, |d| {
+                            d.child(
+                                div()
+                                    .truncate()
+                                    .text_size(u(11.5))
+                                    .text_color(rgb(if on { theme::muted() } else { theme::faint() }))
+                                    .child(sub),
+                            )
+                        }),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| this.go_to(pg, cx)))
+        };
+        let mut group_els = Vec::with_capacity(RAIL_GROUPS.len());
+        for (gi, (heading, pages)) in RAIL_GROUPS.iter().enumerate() {
+            let mut g = div()
+                .flex_none()
+                .flex()
+                .flex_col()
+                .gap(u(2.))
+                .when(gi > 0, |d| d.pt(u(10.)))
+                .child(
+                    div()
+                        .px(u(10.))
+                        .pb(u(3.))
+                        .font_family(fonts::mono())
+                        .text_size(u(10.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(theme::faint()))
+                        .child(*heading),
+                );
+            for &pg in *pages {
+                g = g.child(rail_item(pg, cx));
+            }
+            group_els.push(g);
+        }
         let menu = div()
             .flex_none()
             .w(u(rail_w))
@@ -2601,13 +2731,13 @@ impl Render for Settings {
             .pr(u(if narrow { 10. } else { 16. }))
             .pt(u(26.))
             .pb(u(20.))
-            .gap(u(14.))
+            .gap(u(12.))
             .child(
                 div()
                     .flex_none()
                     .flex()
                     .flex_col()
-                    .gap(u(12.))
+                    .gap(u(10.))
                     .child(
                         div()
                             .w_full()
@@ -2619,20 +2749,9 @@ impl Render for Settings {
                             .text_color(rgb(theme::muted()))
                             .child("Settings"),
                     )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(u(6.))
-                            .child(div().flex_1().min_w_0().child(self.search.clone()))
-                            .when(!q.is_empty(), |d| {
-                                d.child(ui::action_button_compact("set-search-clear", "Clear", ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
-                                    this.search_query.clear();
-                                    this.search.update(cx, |s, cx| s.clear(cx));
-                                    cx.notify();
-                                })))
-                            }),
-                    ),
+                    .when(!narrow, |d| {
+                        d.child(div().w_full().min_w_0().child(self.search.clone()))
+                    }),
             )
             .child(
                 div()
@@ -2651,90 +2770,7 @@ impl Render for Settings {
                             .pr(u(ui::dynamic_scroll_gutter(f32::from(self.rail_scroll.max_offset().y))))
                             .flex()
                             .flex_col()
-                            .gap(u(2.))
-                    .children(SettingsPage::ALL.into_iter().map(|pg| {
-                        let on = q.is_empty() && pg == self.page;
-                        let sub: SharedString = if pg == SettingsPage::About {
-                            version_sub.clone().into()
-                        } else {
-                            pg.subtitle().into()
-                        };
-                        let rail_tip: SharedString = format!("{} — {}", pg.title(), sub).into();
-                        let r_rail = crate::design::resolved();
-                        let use_tick = matches!(r_rail.families.sidebar, crate::design::Variant::A | crate::design::Variant::D);
-                        let bordered_active = on && matches!(
-                            r_rail.sidebar_active_border,
-                            crate::design::SidebarActiveBorder::NeutralLine | crate::design::SidebarActiveBorder::SoftAccentRim
-                        );
-                        div()
-                            .id(("settings-page", pg.key()))
-                            .relative()
-                            .flex_none()
-                            .h(u(r_rail.sidebar_row_height_px.max(44.)))
-                            .px(u(if bordered_active { 9. } else { 10. }))
-                            .py(u(6.))
-                            .rounded(u(r_rail.radii.ctrl))
-                            .flex()
-                            .items_center()
-                            .gap(u(10.))
-                            .cursor_pointer()
-                            .when(on, |d| {
-                                let d = d.bg(if use_tick {
-                                    theme::wash_rgba(theme::accent())
-                                } else {
-                                    rgb(theme::surface())
-                                });
-                                match r_rail.sidebar_active_border {
-                                    crate::design::SidebarActiveBorder::NeutralLine => d.border_1().border_color(rgb(theme::line())),
-                                    crate::design::SidebarActiveBorder::SoftAccentRim => d.border_1().border_color(theme::with_alpha(
-                                        theme::accent(),
-                                        (r_rail.max_accent_border_alpha * 255.).round() as u8,
-                                    )),
-                                    crate::design::SidebarActiveBorder::None => d,
-                                }
-                            })
-                            .when(!on, |d| d.hover(|s| s.bg(rgb(theme::hover()))))
-                            .when(crate::content_width(window) / crate::zoom().max(0.1) < 780., |d| {
-                                d.tooltip(move |_, cx| cx.new(|_| crate::Tip(rail_tip.clone())).into())
-                            })
-                            .when(on && use_tick, |d| {
-                                d.child(
-                                    div()
-                                        .absolute()
-                                        .left(u(0.))
-                                        .top(u(10.))
-                                        .bottom(u(10.))
-                                        .w(u(3.))
-                                        .when(r_rail.radius_scale > 0.0, |d| d.rounded_full())
-                                        .bg(rgb(theme::accent())),
-                                )
-                            })
-                            .child(ja(pg.kanji(), on, false))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(u(1.))
-                                    .child(
-                                        div()
-                                            .truncate()
-                                            .text_size(u(13.5))
-                                            .font_weight(if on { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
-                                            .text_color(rgb(if on { theme::text() } else { theme::body() }))
-                                            .child(pg.title()),
-                                    )
-                                    .child(
-                                        div()
-                                            .truncate()
-                                            .text_size(u(11.5))
-                                            .text_color(rgb(if on { theme::muted() } else { theme::faint() }))
-                                            .child(sub),
-                                    ),
-                            )
-                            .on_click(cx.listener(move |this, _, _, cx| this.go_to(pg, cx)))
-                    })),
+                            .children(group_els),
                     )
                     .child(crate::scrollbar("settings-rail", self.rail_scroll.clone())),
             );
@@ -2802,7 +2838,7 @@ impl Render for Settings {
                                                 .text_size(u(12.))
                                                 .text_color(rgb(theme::faint()))
                                                 .truncate()
-                                                .child(format!("{} · {}", entry.section, entry.keywords)),
+                                                .child(entry.section),
                                         ),
                                 )
                                 .child(
@@ -2996,6 +3032,16 @@ impl Render for Settings {
                             .pr(u(pane_pr))
                             .pt(u(26.))
                             .pb(u(48.))
+                            .when(narrow, |d| {
+                                d.child(
+                                    div()
+                                        .w_full()
+                                        .max_w(u(920.))
+                                        .mx_auto()
+                                        .mb(u(16.))
+                                        .child(self.search.clone()),
+                                )
+                            })
                             .children(health_banner)
                             .child(content),
                     )

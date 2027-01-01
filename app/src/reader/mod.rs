@@ -10,7 +10,7 @@ mod types;
 mod viewport;
 
 pub use types::{
-    AUTO_SCROLL_SPEEDS, BRIGHTNESS_LEVELS, COLUMN_WIDTHS, Mode, PAGE_GAPS, READER_BGS,
+    AUTO_SCROLL_SPEEDS, COLUMN_WIDTHS, Mode, PAGE_GAPS, READER_BGS,
     READER_SCALES, READER_TINTS, ReaderEvent, TAP_ZONES,
 };
 use types::*;

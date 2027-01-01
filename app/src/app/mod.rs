@@ -112,7 +112,8 @@ pub const PANEL_SLIDE: std::time::Duration = std::time::Duration::from_millis(29
 
 struct Assets;
 
-const ICONS: [(&str, &[u8]); 89] = [
+const ICONS: [(&str, &[u8]); 90] = [
+    ("icons/backspace.svg", include_bytes!("../../assets/icons/backspace.svg")),
     ("icons/grid.svg", include_bytes!("../../assets/icons/grid.svg")),
     ("icons/rows.svg", include_bytes!("../../assets/icons/rows.svg")),
     ("icons/panorama.svg", include_bytes!("../../assets/icons/panorama.svg")),
@@ -883,9 +884,11 @@ pub(super) struct BottomOverlays {
     pub(super) app_banner_bottom: f32,
     pub(super) show_lib_pill: bool,
     pub(super) lib_pill_bottom: f32,
+    pub(super) show_undo: bool,
     pub(super) undo_bottom: f32,
     pub(super) show_ext_banner: bool,
     pub(super) ext_banner_bottom: f32,
+    pub(super) show_check_pill: bool,
     pub(super) check_pill_bottom: f32,
     pub(super) toast_bottom: f32,
 }

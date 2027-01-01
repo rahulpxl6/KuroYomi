@@ -2476,7 +2476,9 @@ impl Settings {
         }
     }
 
-    pub(in crate::settings) fn page_design_studio(&mut self, _window: &Window, cx: &mut Context<Self>) -> Vec<gpui::Div> {
+    pub(in crate::settings) fn page_design_studio(&mut self, window: &Window, cx: &mut Context<Self>) -> Vec<gpui::Div> {
+        let ds_narrow = crate::content_width(window) / crate::zoom().max(0.5) < 780.;
+        let ds_cols = if ds_narrow { 2 } else { 3 };
         let spec = (*design::current()).clone();
         let resolved = design::resolved();
         let pal = self.preview_palette_snapshot(cx);
@@ -2697,11 +2699,12 @@ impl Settings {
             let presets_fatal = design::custom_presets_fatal();
             let presets_at_cap = custom_presets.len() >= design::CUSTOM_PRESET_MAX;
             let builtin_grid = (!visible_builtins.is_empty()).then(|| {
-                let rows = visible_builtins.chunks(3).map(|chunk| {
-                    let pad = 3usize.saturating_sub(chunk.len());
+                let rows = visible_builtins.chunks(ds_cols).map(|chunk| {
+                    let pad = ds_cols.saturating_sub(chunk.len());
                     div()
                         .w_full()
                         .flex()
+                        .flex_wrap()
                         .gap(u(10.))
                         .children(chunk.iter().cloned().map(|preset| {
                             let is_active = active_preset_id.eq_ignore_ascii_case(&preset.id);
@@ -3200,11 +3203,12 @@ impl Settings {
                         }),
                 )
                 .child({
-                    let edge_rows = visible_edges.chunks(3).map(|chunk| {
-                        let pad = 3usize.saturating_sub(chunk.len());
+                    let edge_rows = visible_edges.chunks(ds_cols).map(|chunk| {
+                        let pad = ds_cols.saturating_sub(chunk.len());
                         div()
                             .w_full()
                             .flex()
+                            .flex_wrap()
                             .gap(u(10.))
                             .children(chunk.iter().copied().map(|style| {
                                 let on = spec.edge_style == style;
@@ -3448,12 +3452,13 @@ impl Settings {
                     // Balanced 2x3-style grid (`D5 #10 Var A`): uniform card widths across all 22 families.
                     let all_vars = [Variant::Current, Variant::A, Variant::B, Variant::C, Variant::D];
                     let var_rows: Vec<_> = all_vars
-                        .chunks(3)
+                        .chunks(ds_cols)
                         .map(|chunk| {
-                            let pad = 3usize.saturating_sub(chunk.len());
+                            let pad = ds_cols.saturating_sub(chunk.len());
                             div()
                                 .w_full()
                                 .flex()
+                                .flex_wrap()
                                 .gap(u(10.))
                                 .children(chunk.iter().copied().map(|v| render_var_card(v, false, cx)))
                                 .children((0..pad).map(|_| div().flex_1().min_w_0()))

@@ -177,7 +177,10 @@ pub(crate) enum SettingCondition {
     PagedOnly,
     PagedDoubleOnly,
     VerticalOnly,
+    GapVisible,
     WarmTintOnly,
+    AutoDownloadOn,
+    AutoDeleteReadOn,
     CustomDohOnly,
     DataSaverOnly,
 }
@@ -191,7 +194,12 @@ impl SettingCondition {
                 !prefs.vertical_reader && (prefs.double_page || prefs.reader_page_layout == "auto")
             }
             Self::VerticalOnly => prefs.vertical_reader,
+            Self::GapVisible => {
+                prefs.vertical_reader || prefs.double_page || prefs.reader_page_layout == "auto"
+            }
             Self::WarmTintOnly => prefs.reader_tint == "warm",
+            Self::AutoDownloadOn => prefs.auto_download,
+            Self::AutoDeleteReadOn => prefs.auto_delete_read,
             Self::CustomDohOnly => prefs.doh_provider == "custom",
             Self::DataSaverOnly => prefs.data_saver,
         }
@@ -203,7 +211,10 @@ impl SettingCondition {
             Self::PagedOnly => Some("Paged only"),
             Self::PagedDoubleOnly => Some("Double spread"),
             Self::VerticalOnly => Some("Vertical only"),
+            Self::GapVisible => Some("Vertical / Double"),
             Self::WarmTintOnly => Some("Warm tint"),
+            Self::AutoDownloadOn => Some("Auto-download"),
+            Self::AutoDeleteReadOn => Some("Auto-delete read"),
             Self::CustomDohOnly => Some("Custom DoH"),
             Self::DataSaverOnly => Some("Data Saver"),
         }
@@ -214,8 +225,10 @@ impl SettingCondition {
             Self::Always => None,
             Self::PagedOnly => Some("Switch to Paged"),
             Self::PagedDoubleOnly => Some("Switch to Double"),
-            Self::VerticalOnly => Some("Switch to Vertical"),
+            Self::VerticalOnly | Self::GapVisible => Some("Switch to Vertical"),
             Self::WarmTintOnly => Some("Enable Warm tint"),
+            Self::AutoDownloadOn => Some("Enable Auto-download"),
+            Self::AutoDeleteReadOn => Some("Enable Auto-delete"),
             Self::CustomDohOnly => Some("Select Custom DoH"),
             Self::DataSaverOnly => Some("Enable Data Saver"),
         }
@@ -225,7 +238,7 @@ impl SettingCondition {
     pub(crate) fn controller_anchor(self, prefs: &Prefs) -> Option<&'static str> {
         match self {
             Self::Always => None,
-            Self::PagedOnly | Self::VerticalOnly => Some(ids::RDR_MODE),
+            Self::PagedOnly | Self::VerticalOnly | Self::GapVisible => Some(ids::RDR_MODE),
             Self::PagedDoubleOnly => {
                 if prefs.vertical_reader {
                     Some(ids::RDR_MODE)
@@ -234,6 +247,8 @@ impl SettingCondition {
                 }
             }
             Self::WarmTintOnly => Some(ids::RDR_TINT),
+            Self::AutoDownloadOn => Some(ids::DL_AUTO_NEW),
+            Self::AutoDeleteReadOn => Some(ids::DL_ADEL_READ),
             Self::CustomDohOnly => Some(ids::ADV_DOH),
             Self::DataSaverOnly => Some(ids::ADV_DATA_SAVER),
         }
@@ -256,12 +271,20 @@ impl SettingCondition {
                 }
                 false
             }
-            Self::VerticalOnly => {
+            Self::VerticalOnly | Self::GapVisible => {
                 prefs.vertical_reader = true;
                 false
             }
             Self::WarmTintOnly => {
                 prefs.reader_tint = "warm".into();
+                false
+            }
+            Self::AutoDownloadOn => {
+                prefs.auto_download = true;
+                false
+            }
+            Self::AutoDeleteReadOn => {
+                prefs.auto_delete_read = true;
                 false
             }
             Self::CustomDohOnly => {
@@ -338,7 +361,7 @@ pub(crate) const SETTINGS_SCHEMA: &[SettingEntry] = &[
     SettingEntry { id: "rdr-page-offset", anchor: ids::RDR_PAGE_OFFSET, page: SettingsPage::Reader, section: "Reading mode & layout", title: "Page offset", keywords: "shift first page cover spread", condition: SettingCondition::PagedDoubleOnly },
     SettingEntry { id: "rdr-invert-double", anchor: ids::RDR_INVERT_DOUBLE, page: SettingsPage::Reader, section: "Reading mode & layout", title: "Invert double-page order", keywords: "swap left right spread", condition: SettingCondition::PagedDoubleOnly },
     SettingEntry { id: "rdr-center-margin", anchor: ids::RDR_CENTER_MARGIN, page: SettingsPage::Reader, section: "Reading mode & layout", title: "Double-page center margin", keywords: "center gutter spread spacing", condition: SettingCondition::PagedDoubleOnly },
-    SettingEntry { id: "rdr-page-spacing", anchor: ids::RDR_PAGE_SPACING, page: SettingsPage::Reader, section: "Reading mode & layout", title: "Page spacing", keywords: "gap vertical margin", condition: SettingCondition::Always },
+    SettingEntry { id: "rdr-page-spacing", anchor: ids::RDR_PAGE_SPACING, page: SettingsPage::Reader, section: "Reading mode & layout", title: "Page spacing", keywords: "gap vertical margin", condition: SettingCondition::GapVisible },
     SettingEntry { id: "rdr-split-wide", anchor: ids::RDR_SPLIT_WIDE, page: SettingsPage::Reader, section: "Reading mode & layout", title: "Split wide spreads", keywords: "double spread landscape split rtl ltr", condition: SettingCondition::Always },
     SettingEntry { id: "rdr-rotate-wide", anchor: ids::RDR_ROTATE_WIDE, page: SettingsPage::Reader, section: "Reading mode & layout", title: "Rotate wide pages", keywords: "landscape spread rotate 90 portrait fit", condition: SettingCondition::Always },
     SettingEntry { id: "rdr-crop-borders", anchor: ids::RDR_CROP_BORDERS, page: SettingsPage::Reader, section: "Reading mode & layout", title: "Crop white/black borders", keywords: "auto crop trim whitespace margin", condition: SettingCondition::Always },
@@ -351,8 +374,8 @@ pub(crate) const SETTINGS_SCHEMA: &[SettingEntry] = &[
     SettingEntry { id: "rdr-brightness", anchor: ids::RDR_BRIGHTNESS, page: SettingsPage::Reader, section: "Display & color", title: "Brightness", keywords: "dim night eye comfort", condition: SettingCondition::Always },
     SettingEntry { id: "rdr-tint", anchor: ids::RDR_TINT, page: SettingsPage::Reader, section: "Display & color", title: "Color filter", keywords: "warm sepia grayscale invert tint", condition: SettingCondition::Always },
     SettingEntry { id: "rdr-warm-strength", anchor: ids::RDR_WARM_STRENGTH, page: SettingsPage::Reader, section: "Display & color", title: "Warm tint strength", keywords: "sepia warm intensity overlay", condition: SettingCondition::WarmTintOnly },
-    SettingEntry { id: "rdr-tap-zones", anchor: ids::RDR_TAP_ZONES, page: SettingsPage::Reader, section: "Navigation & zoom", title: "Tap zones", keywords: "standard kindle off touch click", condition: SettingCondition::Always },
-    SettingEntry { id: "rdr-vtap-zones", anchor: ids::RDR_VTAP_ZONES, page: SettingsPage::Reader, section: "Navigation & zoom", title: "Vertical tap zones", keywords: "scroll click zones standard kindle", condition: SettingCondition::Always },
+    SettingEntry { id: "rdr-tap-zones", anchor: ids::RDR_TAP_ZONES, page: SettingsPage::Reader, section: "Navigation & zoom", title: "Tap zones", keywords: "standard kindle off touch click", condition: SettingCondition::PagedOnly },
+    SettingEntry { id: "rdr-vtap-zones", anchor: ids::RDR_VTAP_ZONES, page: SettingsPage::Reader, section: "Navigation & zoom", title: "Vertical tap zones", keywords: "scroll click zones standard kindle", condition: SettingCondition::VerticalOnly },
     SettingEntry { id: "rdr-tap-invert", anchor: ids::RDR_TAP_INVERT, page: SettingsPage::Reader, section: "Navigation & zoom", title: "Invert tap zones", keywords: "swap prev next click", condition: SettingCondition::Always },
     SettingEntry { id: "rdr-tap-smaller", anchor: ids::RDR_TAP_SMALLER, page: SettingsPage::Reader, section: "Navigation & zoom", title: "Smaller tap zones", keywords: "shrink edges larger menu", condition: SettingCondition::Always },
     SettingEntry { id: "rdr-tap-overlay", anchor: ids::RDR_TAP_OVERLAY, page: SettingsPage::Reader, section: "Navigation & zoom", title: "Show tap zones overlay", keywords: "guide click areas paged vertical", condition: SettingCondition::Always },
@@ -369,7 +392,7 @@ pub(crate) const SETTINGS_SCHEMA: &[SettingEntry] = &[
     SettingEntry { id: "rdr-skip-dups", anchor: ids::RDR_SKIP_DUPS, page: SettingsPage::Reader, section: "Behavior, toolbar & OCR", title: "Skip duplicate chapters", keywords: "duplicate scanlator chapters", condition: SettingCondition::Always },
     SettingEntry { id: "rdr-preserve-pos", anchor: ids::RDR_PRESERVE_POS, page: SettingsPage::Reader, section: "Behavior, toolbar & OCR", title: "Preserve position on read", keywords: "keep page reopened read chapter", condition: SettingCondition::Always },
     SettingEntry { id: "rdr-always-trans", anchor: ids::RDR_ALWAYS_TRANS, page: SettingsPage::Reader, section: "Behavior, toolbar & OCR", title: "Always show chapter transition", keywords: "preview adjacent chapter end card", condition: SettingCondition::Always },
-    SettingEntry { id: "rdr-force-hseek", anchor: ids::RDR_FORCE_HSEEK, page: SettingsPage::Reader, section: "Behavior, toolbar & OCR", title: "Force horizontal seekbar", keywords: "scrubber slider horizontal vertical", condition: SettingCondition::Always },
+    SettingEntry { id: "rdr-force-hseek", anchor: ids::RDR_FORCE_HSEEK, page: SettingsPage::Reader, section: "Behavior, toolbar & OCR", title: "Force horizontal seekbar", keywords: "scrubber slider horizontal vertical", condition: SettingCondition::VerticalOnly },
     SettingEntry { id: "rdr-bottom-btns", anchor: ids::RDR_BOTTOM_BTNS, page: SettingsPage::Reader, section: "Behavior, toolbar & OCR", title: "Reader bottom buttons", keywords: "toolbar customize bookmark auto-scroll zoom ocr", condition: SettingCondition::Always },
     SettingEntry { id: "rdr-hud", anchor: ids::RDR_HUD, page: SettingsPage::Reader, section: "Behavior, toolbar & OCR", title: "Page indicator HUD", keywords: "overlay chapter page percent bar", condition: SettingCondition::Always },
     SettingEntry { id: "rdr-fullscreen", anchor: ids::RDR_FULLSCREEN, page: SettingsPage::Reader, section: "Behavior, toolbar & OCR", title: "Fullscreen reader", keywords: "f11 hide chrome borderless", condition: SettingCondition::Always },
@@ -377,7 +400,7 @@ pub(crate) const SETTINGS_SCHEMA: &[SettingEntry] = &[
 
     // Downloads
     SettingEntry { id: "dl-auto-new", anchor: ids::DL_AUTO_NEW, page: SettingsPage::Downloads, section: "Automatic downloads", title: "Download new chapters", keywords: "auto download refresh library offline category always never", condition: SettingCondition::Always },
-    SettingEntry { id: "dl-auto-cats", anchor: ids::DL_AUTO_CATS, page: SettingsPage::Downloads, section: "Automatic downloads", title: "Categories to auto-download", keywords: "auto download category uncategorized always never", condition: SettingCondition::Always },
+    SettingEntry { id: "dl-auto-cats", anchor: ids::DL_AUTO_CATS, page: SettingsPage::Downloads, section: "Automatic downloads", title: "Categories to auto-download", keywords: "auto download category uncategorized always never", condition: SettingCondition::AutoDownloadOn },
     SettingEntry { id: "dl-auto-reading", anchor: ids::DL_AUTO_READING, page: SettingsPage::Downloads, section: "Automatic downloads", title: "Auto download while reading", keywords: "download ahead upcoming offline", condition: SettingCondition::Always },
     SettingEntry { id: "dl-folder", anchor: ids::DL_FOLDER, page: SettingsPage::Downloads, section: "Location & format", title: "Downloads folder", keywords: "path directory storage location", condition: SettingCondition::Always },
     SettingEntry { id: "dl-format", anchor: ids::DL_FORMAT, page: SettingsPage::Downloads, section: "Location & format", title: "Download format", keywords: "cbz folder archive pages", condition: SettingCondition::Always },
@@ -389,10 +412,10 @@ pub(crate) const SETTINGS_SCHEMA: &[SettingEntry] = &[
     SettingEntry { id: "dl-skip-queue", anchor: ids::DL_SKIP_QUEUE, page: SettingsPage::Downloads, section: "Queue & concurrency", title: "Skip queue on retry", keywords: "retry failed front jump queue", condition: SettingCondition::Always },
     SettingEntry { id: "dl-group-source", anchor: ids::DL_GROUP_SOURCE, page: SettingsPage::Downloads, section: "Queue & concurrency", title: "Group queue by source", keywords: "group downloads source headers", condition: SettingCondition::Always },
     SettingEntry { id: "dl-adel-read", anchor: ids::DL_ADEL_READ, page: SettingsPage::Downloads, section: "Auto-delete & badges", title: "Auto-delete read chapters", keywords: "remove read chapters cleanup", condition: SettingCondition::Always },
-    SettingEntry { id: "dl-adel-manual", anchor: ids::DL_ADEL_MANUAL, page: SettingsPage::Downloads, section: "Auto-delete & badges", title: "Delete after manual mark read", keywords: "remove downloads mark read", condition: SettingCondition::Always },
-    SettingEntry { id: "dl-adel-bookmark", anchor: ids::DL_ADEL_BOOKMARK, page: SettingsPage::Downloads, section: "Auto-delete & badges", title: "Keep bookmarked chapters", keywords: "skip auto delete bookmarked", condition: SettingCondition::Always },
+    SettingEntry { id: "dl-adel-manual", anchor: ids::DL_ADEL_MANUAL, page: SettingsPage::Downloads, section: "Auto-delete & badges", title: "Delete after manual mark read", keywords: "remove downloads mark read", condition: SettingCondition::AutoDeleteReadOn },
+    SettingEntry { id: "dl-adel-bookmark", anchor: ids::DL_ADEL_BOOKMARK, page: SettingsPage::Downloads, section: "Auto-delete & badges", title: "Keep bookmarked chapters", keywords: "skip auto delete bookmarked", condition: SettingCondition::AutoDeleteReadOn },
     SettingEntry { id: "dl-adel-remove", anchor: ids::DL_ADEL_REMOVE, page: SettingsPage::Downloads, section: "Auto-delete & badges", title: "Auto-delete on library removal", keywords: "delete downloads remove library", condition: SettingCondition::Always },
-    SettingEntry { id: "dl-adel-excl-cats", anchor: ids::DL_ADEL_EXCL_CATS, page: SettingsPage::Downloads, section: "Auto-delete & badges", title: "Exclude categories from auto-delete", keywords: "keep category downloads", condition: SettingCondition::Always },
+    SettingEntry { id: "dl-adel-excl-cats", anchor: ids::DL_ADEL_EXCL_CATS, page: SettingsPage::Downloads, section: "Auto-delete & badges", title: "Exclude categories from auto-delete", keywords: "keep category downloads", condition: SettingCondition::AutoDeleteReadOn },
     SettingEntry { id: "dl-badge", anchor: ids::DL_BADGE, page: SettingsPage::Downloads, section: "Auto-delete & badges", title: "Download badge", keywords: "show count cover library", condition: SettingCondition::Always },
 
     // Tracking
@@ -774,7 +797,10 @@ mod tests {
             SettingCondition::PagedOnly,
             SettingCondition::PagedDoubleOnly,
             SettingCondition::VerticalOnly,
+            SettingCondition::GapVisible,
             SettingCondition::WarmTintOnly,
+            SettingCondition::AutoDownloadOn,
+            SettingCondition::AutoDeleteReadOn,
             SettingCondition::CustomDohOnly,
             SettingCondition::DataSaverOnly,
         ] {
@@ -800,6 +826,16 @@ mod tests {
 
         assert!(!SettingCondition::WarmTintOnly.apply(&mut p));
         assert!(SettingCondition::WarmTintOnly.is_met(&p));
+
+        assert!(!SettingCondition::AutoDownloadOn.apply(&mut p));
+        assert!(SettingCondition::AutoDownloadOn.is_met(&p));
+
+        assert!(!SettingCondition::AutoDeleteReadOn.apply(&mut p));
+        assert!(SettingCondition::AutoDeleteReadOn.is_met(&p));
+
+        assert!(!SettingCondition::GapVisible.is_met(&Prefs { vertical_reader: false, double_page: false, reader_page_layout: String::new(), ..Prefs::default() }));
+        assert!(!SettingCondition::GapVisible.apply(&mut p));
+        assert!(SettingCondition::GapVisible.is_met(&p));
 
         assert!(SettingCondition::CustomDohOnly.apply(&mut p));
         assert!(SettingCondition::CustomDohOnly.is_met(&p));

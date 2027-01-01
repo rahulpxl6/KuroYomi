@@ -322,6 +322,35 @@ impl QrMatrix {
     pub fn get(&self, x: usize, y: usize) -> bool {
         self.modules[y * self.size + x]
     }
+
+    /// Renders this matrix into a tightly packed RGBA8/BGRA8 buffer with integer module scaling
+    /// and a white quiet zone so GPUI draws crisp edges with zero subpixel seams (`Lab v2` Tab 20 `Var C`).
+    pub fn to_rgba(&self, quiet: usize, scale: usize) -> (u32, u32, Vec<u8>) {
+        let s = scale.max(1);
+        let side_modules = self.size + quiet * 2;
+        let side_px = side_modules * s;
+        let mut buf = vec![255u8; side_px * side_px * 4];
+        for y in 0..self.size {
+            for x in 0..self.size {
+                if !self.get(x, y) {
+                    continue;
+                }
+                let py0 = (y + quiet) * s;
+                let px0 = (x + quiet) * s;
+                for dy in 0..s {
+                    let row = (py0 + dy) * side_px;
+                    for dx in 0..s {
+                        let off = (row + px0 + dx) * 4;
+                        buf[off] = 0;
+                        buf[off + 1] = 0;
+                        buf[off + 2] = 0;
+                        buf[off + 3] = 255;
+                    }
+                }
+            }
+        }
+        (side_px as u32, side_px as u32, buf)
+    }
 }
 
 fn format_bits(mask: u8) -> u16 {
@@ -867,5 +896,19 @@ mod tests {
     fn parse_pairing_rejects_deeply_nested_uri_json() {
         let nested = r#"{"uri":"{\"uri\":\"{\\\"uri\\\":\\\"{\\\\\\\"uri\\\\\\\":\\\\\\\"syncyomi://pair?host=https://a&key=b\\\\\\\"}\\\"}\"}"}"#;
         assert!(parse_pairing(nested).is_err());
+    }
+
+    #[test]
+    fn to_rgba_scales_modules_with_quiet_zone_and_crisp_bw_pixels() {
+        let qr = encode("hi").unwrap();
+        let (w, h, buf) = qr.to_rgba(4, 3);
+        let expected = ((qr.size + 8) * 3) as u32;
+        assert_eq!((w, h), (expected, expected));
+        assert_eq!(buf.len(), (w * h * 4) as usize);
+        // Quiet-zone corner is opaque white.
+        assert_eq!(&buf[0..4], &[255, 255, 255, 255]);
+        // Finder top-left module (0, 0) spans [12..15, 12..15] opaque black.
+        let off = ((12 * w + 12) * 4) as usize;
+        assert_eq!(&buf[off..off + 4], &[0, 0, 0, 255]);
     }
 }

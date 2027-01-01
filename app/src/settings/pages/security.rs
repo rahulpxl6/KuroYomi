@@ -260,16 +260,15 @@ impl Settings {
         );
         let armed_cookies = self.confirm_maint == Some("cookies");
         let clearing_cookies = self.clearing_cookies;
-        let clear_cookies_row = row(
-            "Cookies & WebView data",
-            "Clears source cookies, custom site settings, browser-only site records, network cache, and embedded browser data.",
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(u(8.))
-                .when(!self.cookie_note.is_empty(), |d| d.child(note_line(&self.cookie_note)))
-                .child(
+        let clear_cookies_row = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(u(6.))
+            .child(row(
+                "Cookies & WebView data",
+                "Clears source cookies, custom site settings, browser-only site records, network cache, and embedded browser data.",
+                div().child(
                     ui::action_button_compact(
                         "clear-cookies-btn",
                         if clearing_cookies {
@@ -301,7 +300,10 @@ impl Settings {
                         cx.notify();
                     })),
                 ),
-        );
+            ))
+            .when(!self.cookie_note.is_empty(), |d| {
+                d.pb(u(10.)).child(note_line(&self.cookie_note))
+            });
 
         let dpapi_keys = self.store.read(cx).preserved_dpapi_keys();
         let mut sections = vec![

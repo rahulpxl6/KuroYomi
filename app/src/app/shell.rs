@@ -606,11 +606,18 @@ impl Root {
                             .flatten(),
                         |d, note| {
                             let d_spec = design::resolved();
-                            // Lift legacy notice out of bottom-right Undo/toast collision on compact widths (`ca-bn-A`).
-                            let bottom = if self.toasts.is_empty() && !overlays.show_app_banner {
+                            // Lift legacy notice above the full bottom-right stack on narrow widths (`ca-bn-A`).
+                            let content_w = crate::content_width(window) / crate::zoom().max(0.5);
+                            let has_right_stack = !self.toasts.is_empty()
+                                || overlays.show_app_banner
+                                || overlays.show_lib_pill
+                                || overlays.show_undo
+                                || overlays.show_ext_banner
+                                || overlays.show_check_pill;
+                            let bottom = if content_w >= 820. || !has_right_stack {
                                 20. + self.bulk_dock_bottom_inset(cx)
                             } else {
-                                (overlays.toast_bottom + (self.toasts.len() as f32 * 52.)).min(180.)
+                                overlays.toast_bottom + (self.toasts.len() as f32 * 56.)
                             };
                             d.child(ui::apply_overlay_rim_stateful(
                                 div()
@@ -688,13 +695,8 @@ impl Root {
                         .child(div().flex_none().size(u(8.)).rounded(u(d_spec.radii.pill)).bg(rgb(theme::accent())))
                         .child(div().min_w_0().truncate().font_weight(FontWeight::MEDIUM).text_color(rgb(theme::text())).child(label))
                         .child(
-                            div()
-                                .id("ext-update-view")
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(theme::accent_text()))
-                                .cursor_pointer()
-                                .hover(|s| s.underline())
-                                .child("View")
+                            ui::action_button_compact("ext-update-view", "View", ui::ButtonTone::AccentText)
+                                .flex_none()
                                 .on_click(cx.listener(|this, _, window, cx| this.show(Tab::Extensions, window, cx))),
                         )
                         .child(

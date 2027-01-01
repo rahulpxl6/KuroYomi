@@ -394,6 +394,19 @@ impl Settings {
                             .flex_wrap()
                             .gap(u(6.))
                             .child(
+                                ui::action_button_compact("adv-data-copy", "Copy path", ButtonTone::Secondary)
+                                    .on_click(cx.listener({
+                                        let copied = data_dir.display().to_string();
+                                        move |_, _, _, cx| {
+                                            cx.write_clipboard(gpui::ClipboardKind::Standard, gpui::ClipboardItem::new_string(copied.clone()));
+                                            cx.emit(SettingsEvent::Toast {
+                                                message: "Data folder path copied.".into(),
+                                                is_error: false,
+                                            });
+                                        }
+                                    })),
+                            )
+                            .child(
                                 ui::action_button_compact("adv-data", "Data", ButtonTone::Secondary)
                                     .tooltip({
                                         let tip: SharedString = format!("Open {}", data_dir.display()).into();
@@ -425,7 +438,25 @@ impl Settings {
                             ),
                     ),
             )
-            .child(div().font_family(fonts::mono()).text_size(u(11.5)).text_color(rgb(theme::faint())).child(data_dir.display().to_string()));
+            .child(
+                div()
+                    .id("adv-data-path")
+                    .w_full()
+                    .min_w_0()
+                    .px(u(10.))
+                    .py(u(6.))
+                    .rounded(u(crate::design::resolved().radii.btn))
+                    .bg(rgb(theme::bg()))
+                    .font_family(fonts::mono())
+                    .text_size(u(11.5))
+                    .text_color(rgb(theme::muted()))
+                    .truncate()
+                    .tooltip({
+                        let tip: SharedString = data_dir.display().to_string().into();
+                        move |_, cx| cx.new(|_| crate::Tip(tip.clone())).into()
+                    })
+                    .child(data_dir.display().to_string()),
+            );
 
         vec![
             section("Network", "", many(vec![

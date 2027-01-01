@@ -851,10 +851,8 @@ impl Render for Reader {
         let reader_fg = theme::on(reader_bg);
         let prefs = self.store.read(cx).prefs();
         let dim_alpha = match prefs.reader_brightness {
-            85 => 0x26u8,
-            70 => 0x4Du8,
-            55 => 0x73u8,
-            _ => 0,
+            0 | 100.. => 0u8,
+            b => (((100 - b.clamp(35, 99)) as f32 / 100.) * 255.).round().clamp(0., 255.) as u8,
         };
         let warm_tint = prefs.reader_tint == "warm";
         let warm_alpha = if self.warm_strength == 0 { 28u32 } else { self.warm_strength }.clamp(10, 80);

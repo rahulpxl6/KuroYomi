@@ -266,6 +266,8 @@ pub struct Check {
     shown: bool,
     waiting: bool,
     site: String,
+    started: std::time::Instant,
+    last_theme_bg: std::cell::Cell<u32>,
     root: WeakEntity<crate::Root>,
     store: Entity<Store>,
     /// Set when the user closes the panel's own window.
@@ -787,6 +789,8 @@ impl Check {
             shown: sign_in,
             waiting: false,
             site,
+            started: std::time::Instant::now(),
+            last_theme_bg: std::cell::Cell::new(crate::theme::bg()),
             root,
             store,
             #[cfg(target_os = "linux")]
@@ -990,12 +994,37 @@ fn panel(viewport: Size<Pixels>) -> (f32, f32, f32, f32) {
     ((vw - w) / 2., (vh - h) / 2., w, h)
 }
 
+fn display_domain(url: &str, fallback_site: &str) -> (String, bool) {
+    let trimmed = url.trim();
+    if let Some((scheme, host)) = url_scheme_and_host(trimmed) {
+        let is_https = scheme.eq_ignore_ascii_case("https");
+        let label = if host.is_empty() { fallback_site.to_string() } else { host };
+        return (label, is_https);
+    }
+    (fallback_site.to_string(), false)
+}
+
+fn format_elapsed(secs: u64) -> String {
+    if secs < 60 {
+        format!("{secs}s")
+    } else {
+        format!("{}:{:02}", secs / 60, secs % 60)
+    }
+}
+
 impl Render for Check {
     #[allow(refining_impl_trait)]
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let cur_bg = crate::theme::bg();
+        if self.last_theme_bg.get() != cur_bg {
+            self.last_theme_bg.set(cur_bg);
+            let _ = self.webview.set_background_color(crate::webviews::theme_bg_rgba());
+        }
         let (x, y, w, h) = panel(crate::titlebar::viewport(window));
         let (left, top) = crate::titlebar::origin(window);
-        let head = f32::from(u(56.));
+        let (domain_label, is_https) = display_domain(&self.url, &self.site);
+        let show_domain_bar = !domain_label.is_empty();
+        let head = f32::from(u(if show_domain_bar { 94. } else { 56. }));
         let err_msg = self.load_error.clone();
         let err_h = if err_msg.is_some() { f32::from(u(40.)) } else { 0. };
         let page = (w, (h - head - err_h).max(1.));
@@ -1024,13 +1053,19 @@ impl Render for Check {
             match cropped {
                 Some([ax, ay, aw, ah]) => {
                     let view = crate::titlebar::viewport(window);
+                    let bar_h = f32::from(u(84.));
+                    let bar_gap = f32::from(u(10.));
+                    let min_top = f32::from(u(16.));
                     let box_x = left + (f32::from(view.width) - aw) / 2.;
-                    let box_y = top + (f32::from(view.height) - ah) / 2.;
+                    let centered_y = top + (f32::from(view.height) - ah) / 2.;
+                    let max_y = (top + f32::from(view.height) - ah - f32::from(u(8.))).max(top + min_top + bar_h + bar_gap);
+                    let box_y = centered_y.max(top + min_top + bar_h + bar_gap).min(max_y);
                     self.place([box_x.round(), box_y.round(), aw, ah], (ax, ay), page);
-                    let tip_top = (box_y - top - f32::from(u(84.))).max(f32::from(u(16.)));
+                    let tip_top = (box_y - top - bar_h - bar_gap).max(min_top);
                     let card_w = aw.max(f32::from(u(420.))).min((f32::from(view.width) - f32::from(u(32.))).max(f32::from(u(240.))));
-                    let tip_left = ((f32::from(view.width) - card_w) / 2.).max(f32::from(u(16.)));
-                    // Dim behind the cropped widget with compact 2-row guidance so title & buttons never truncate.
+                    let tip_left = ((f32::from(view.width) - card_w) / 2.).max(min_top);
+                    let host_display = if domain_label.is_empty() { self.site.clone() } else { domain_label.clone() };
+                    // Dim behind the cropped widget with compact 2-row guidance so title, domain & buttons never overlap.
                     let outside = div()
                         .id("check-outside")
                         .occlude()
@@ -1063,7 +1098,43 @@ impl Render for Check {
                                         .items_center()
                                         .justify_between()
                                         .gap(u(8.))
-                                        .child(div().flex_1().min_w_0().text_size(u(12.5)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(theme::text())).truncate().child(self.title))
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .flex()
+                                                .items_center()
+                                                .gap(u(6.))
+                                                .child(div().min_w_0().truncate().text_size(u(12.5)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(theme::text())).child(self.title))
+                                                .when(!host_display.is_empty(), |d| {
+                                                    d.child(
+                                                        div()
+                                                            .flex_none()
+                                                            .flex()
+                                                            .items_center()
+                                                            .gap(u(3.))
+                                                            .px(u(6.))
+                                                            .py(u(2.))
+                                                            .rounded(u(crate::design::resolved().radii.badge))
+                                                            .bg(rgb(theme::bg()))
+                                                            .child(
+                                                                gpui::svg()
+                                                                    .path(if is_https { "icons/lock.svg" } else { "icons/globe.svg" })
+                                                                    .size(u(10.))
+                                                                    .text_color(rgb(if is_https { theme::success() } else { theme::warning() })),
+                                                            )
+                                                            .child(
+                                                                div()
+                                                                    .max_w(u(140.))
+                                                                    .truncate()
+                                                                    .font_family(crate::fonts::mono())
+                                                                    .text_size(u(10.5))
+                                                                    .text_color(rgb(theme::muted()))
+                                                                    .child(host_display),
+                                                            ),
+                                                    )
+                                                }),
+                                        )
                                         .child(
                                             div()
                                                 .flex_none()
@@ -1106,6 +1177,7 @@ impl Render for Check {
             }
             let r_ck = crate::design::resolved();
             let bottom_px = self.banner_bottom.get().unwrap_or(if crate::update::pending(self.store.read(cx)).is_some() { 20. + 52. } else { 20. });
+            let elapsed_lbl = format_elapsed(self.started.elapsed().as_secs());
             return crate::ui::apply_overlay_rim_stateful(
                 div()
                     .id("check-pill")
@@ -1113,11 +1185,11 @@ impl Render for Check {
                     .absolute()
                     .bottom(u(bottom_px))
                     .right(u(20.))
-                    .max_w(u(420.))
+                    .max_w(u(460.))
                     .h(u(40.))
                     .pl(u(14.))
                     .pr(u(8.))
-                    .gap(u(10.))
+                    .gap(u(8.))
                     .flex()
                     .items_center()
                     .rounded(u(r_ck.radii.ctrl))
@@ -1128,9 +1200,20 @@ impl Render for Check {
                 .text_size(u(13.))
                 .text_color(rgb(theme::muted()))
                 .child(div().min_w_0().truncate().child(format!("Checking {}…", self.site)))
+                .child(
+                    div()
+                        .flex_none()
+                        .font_family(crate::fonts::mono())
+                        .text_size(u(11.5))
+                        .text_color(rgb(theme::faint()))
+                        .child(elapsed_lbl),
+                )
                 .child(ui::action_button_compact("check-show", "Show now", ui::ButtonTone::Secondary).flex_none().on_click(cx.listener(|this, _, _, cx| {
                     this.shown = true;
                     cx.notify();
+                })))
+                .child(ui::action_button_compact("check-pill-cancel", "Cancel", ui::ButtonTone::Ghost).flex_none().on_click(cx.listener(|this, _, _, cx| {
+                    this.close(cx);
                 })))
                 .into_any_element();
         }
@@ -1168,24 +1251,88 @@ impl Render for Check {
                             .flex_none()
                             .px(u(20.))
                             .flex()
-                            .items_center()
+                            .flex_col()
+                            .justify_center()
                             .gap(u(8.))
                             .border_b_1()
                             .border_color(rgb(theme::rule()))
-                            .child(div().flex_1().min_w_0().truncate().text_size(u(16.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(theme::text())).child(self.title))
-                            .when(show_incog, |d| d.child(ui::status_pill("Incognito · session only", ui::StatusTone::Neutral)))
-                            .when(show_mute, |d| {
-                                d.child(ui::action_button_compact(
-                                    "check-mute",
-                                    if muted_now { "Unmute" } else { "Mute" },
-                                    ui::ButtonTone::Secondary,
-                                ).on_click(cx.listener(|this, _, _, cx| {
-                                    this.muted = !this.muted;
-                                    crate::webviews::native::set_muted(&this.webview, this.muted);
-                                    cx.notify();
-                                })))
-                            })
-                            .child(ui::action_button_compact("check-close", "Close", ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| this.close(cx)))),
+                            .child(
+                                div()
+                                    .w_full()
+                                    .flex()
+                                    .items_center()
+                                    .gap(u(8.))
+                                    .child(div().flex_1().min_w_0().truncate().text_size(u(16.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(theme::text())).child(self.title))
+                                    .when(show_incog, |d| d.child(ui::status_pill("Incognito · session only", ui::StatusTone::Neutral)))
+                                    .when(show_mute, |d| {
+                                        d.child(ui::action_button_compact(
+                                            "check-mute",
+                                            if muted_now { "Unmute" } else { "Mute" },
+                                            ui::ButtonTone::Secondary,
+                                        ).on_click(cx.listener(|this, _, _, cx| {
+                                            this.muted = !this.muted;
+                                            crate::webviews::native::set_muted(&this.webview, this.muted);
+                                            cx.notify();
+                                        })))
+                                    })
+                                    .child(ui::action_button_compact("check-close", "Close", ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| this.close(cx)))),
+                            )
+                            .when(show_domain_bar, |d| {
+                                let full_url: gpui::SharedString = if self.url.is_empty() { domain_label.clone() } else { self.url.clone() }.into();
+                                let tls_tip: gpui::SharedString = if is_https {
+                                    "HTTPS — encrypted connection"
+                                } else {
+                                    "HTTP — unencrypted connection"
+                                }
+                                .into();
+                                d.child(
+                                    div()
+                                        .id("check-domain-bar")
+                                        .w_full()
+                                        .h(u(28.))
+                                        .px(u(10.))
+                                        .rounded(u(crate::design::resolved().radii.btn))
+                                        .bg(rgb(theme::bg()))
+                                        .border_1()
+                                        .border_color(ui::control_border_color(&crate::design::resolved()))
+                                        .flex()
+                                        .items_center()
+                                        .gap(u(7.))
+                                        .tooltip(move |_, cx| cx.new(|_| crate::Tip(full_url.clone())).into())
+                                        .child(
+                                            div()
+                                                .id("check-tls-lock")
+                                                .flex_none()
+                                                .flex()
+                                                .items_center()
+                                                .tooltip(move |_, cx| cx.new(|_| crate::Tip(tls_tip.clone())).into())
+                                                .child(
+                                                    gpui::svg()
+                                                        .path(if is_https { "icons/lock.svg" } else { "icons/globe.svg" })
+                                                        .size(u(12.))
+                                                        .text_color(rgb(if is_https { theme::success() } else { theme::warning() })),
+                                                ),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .truncate()
+                                                .font_family(crate::fonts::mono())
+                                                .text_size(u(11.5))
+                                                .text_color(rgb(theme::muted()))
+                                                .child(domain_label.clone()),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_none()
+                                                .font_family(crate::fonts::mono())
+                                                .text_size(u(10.5))
+                                                .text_color(rgb(if is_https { theme::success() } else { theme::warning() }))
+                                                .child(if is_https { "HTTPS" } else { "HTTP" }),
+                                        ),
+                                )
+                            }),
                     )
                     .when_some(err_msg, |d, msg| {
                         d.child(
@@ -1356,5 +1503,15 @@ mod tests {
         assert!(!urls.contains(&"https://doubleclick.net/"));
         assert!(!urls.contains(&"https://randomads.xyz/"));
         assert!(!urls.contains(&"https://randomads.org/"));
+    }
+
+    #[test]
+    fn display_domain_and_elapsed_format_cleanly() {
+        assert_eq!(display_domain("https://asuracomic.net/series/123", "fallback"), ("asuracomic.net".into(), true));
+        assert_eq!(display_domain("http://127.0.0.1:8080/login", "fallback"), ("127.0.0.1".into(), false));
+        assert_eq!(display_domain("", "mangadex.org"), ("mangadex.org".into(), false));
+        assert_eq!(format_elapsed(4), "4s");
+        assert_eq!(format_elapsed(65), "1:05");
+        assert_eq!(format_elapsed(120), "2:00");
     }
 }

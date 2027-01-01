@@ -3,7 +3,7 @@
 use crate::store::{Store, now_ms};
 use crate::{fonts, pill, theme, titlebar, u};
 use gpui::{
-    AnyElement, App, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Render,
+    AnyElement, App, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Render,
     StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder, rgb,
 };
 use semver::Version;
@@ -409,6 +409,8 @@ pub struct Banner {
     store: Entity<Store>,
     bottom_px: std::cell::Cell<f32>,
     hidden: std::cell::Cell<bool>,
+    installing: bool,
+    install_error: Option<String>,
     _sub: Subscription,
 }
 
@@ -419,6 +421,8 @@ impl Banner {
             store,
             bottom_px: std::cell::Cell::new(24.),
             hidden: std::cell::Cell::new(false),
+            installing: false,
+            install_error: None,
             _sub: sub,
         }
     }
@@ -438,8 +442,23 @@ impl Render for Banner {
         let s = self.store.read(cx);
         let Some(update) = pending(s) else { return div().into_any_element() };
         let (version, url) = (update.version.clone(), update.url.clone());
+        let has_asset = update.asset_url.is_some();
         let store = self.store.clone();
         let r_ub = crate::design::resolved();
+        let busy = self.installing;
+        let btn_lbl = if busy {
+            "Installing…"
+        } else if has_asset {
+            "Install"
+        } else {
+            "Download"
+        };
+        let msg_text = if let Some(err) = self.install_error.as_deref() {
+            format!("Update failed: {err}")
+        } else {
+            format!("{} {version} is available", crate::ui::APP_NAME)
+        };
+        let is_err = self.install_error.is_some();
         crate::ui::apply_overlay_rim_stateful(
             div()
                 .id("update-banner")
@@ -447,9 +466,11 @@ impl Render for Banner {
                 .absolute()
                 .bottom(u(self.bottom_px.get()))
                 .right(u(20.))
-                .h(u(40.))
+                .max_w(u(420.))
+                .min_h(u(40.))
                 .pl(u(14.))
                 .pr(u(8.))
+                .py(u(6.))
                 .gap(u(10.))
                 .flex()
                 .items_center()
@@ -460,50 +481,79 @@ impl Render for Banner {
         )
             .text_size(u(13.))
             .text_color(rgb(theme::muted()))
-            .child(div().size(u(8.)).rounded(u(crate::design::resolved().radii.pill)).bg(rgb(theme::accent())))
-            .child(div().flex().gap(u(4.)).child(crate::ui::APP_NAME).child(div().font_weight(FontWeight::MEDIUM).text_color(rgb(theme::text())).child(version.clone())).child("is available"))
+            .child(div().flex_none().size(u(8.)).rounded(u(r_ub.radii.pill)).bg(rgb(if is_err { theme::danger() } else { theme::accent() })))
             .child(
                 div()
-                    .id("update-download")
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(theme::accent_text()))
-                    .cursor_pointer()
-                    .hover(|s| s.underline())
-                    .child(if update.asset_url.is_some() { "Install" } else { "Download" })
-                    .on_click(move |_, _, cx| {
-                        if update.asset_url.is_some() {
-                            let up = update.clone();
-                            let url_fb = url.clone();
-                            cx.spawn(async move |cx| {
-                                let res = cx.background_executor().spawn(async move { install_update(&up) }).await;
-                                match res {
-                                    Ok(InstallOutcome::StagedRestart(msg)) => {
-                                        crate::diag::record(2, "update", &msg);
-                                        cx.update(|cx| cx.quit());
-                                    }
-                                    Ok(InstallOutcome::DownloadedOnly(msg)) => {
-                                        crate::diag::record(2, "update", &msg);
-                                    }
-                                    Err(e) => {
-                                        crate::diag::record(0, "update", &e);
-                                        cx.update(|cx| cx.open_url(&url_fb));
-                                    }
+                    .id("update-banner-msg")
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(if is_err { theme::danger_text() } else { theme::text() }))
+                    .tooltip({
+                        let tip: gpui::SharedString = msg_text.clone().into();
+                        move |_, cx| cx.new(|_| crate::Tip(tip.clone())).into()
+                    })
+                    .child(msg_text),
+            )
+            .child(
+                crate::ui::action_button_compact(
+                    "update-download",
+                    btn_lbl,
+                    if busy { crate::ui::ButtonTone::Secondary } else { crate::ui::ButtonTone::AccentText },
+                )
+                .flex_none()
+                .when(busy, |b| b.opacity(0.6).cursor_default())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if this.installing {
+                        return;
+                    }
+                    if has_asset {
+                        this.installing = true;
+                        this.install_error = None;
+                        cx.notify();
+                        let up = update.clone();
+                        let url_fb = url.clone();
+                        cx.spawn(async move |this, cx| {
+                            let res = cx.background_executor().spawn(async move { install_update(&up) }).await;
+                            match res {
+                                Ok(InstallOutcome::StagedRestart(msg)) => {
+                                    crate::diag::record(2, "update", &msg);
+                                    cx.update(|cx| cx.quit());
                                 }
-                            }).detach();
-                        } else {
-                            cx.open_url(&url);
-                        }
-                    }),
+                                Ok(InstallOutcome::DownloadedOnly(msg)) => {
+                                    crate::diag::record(2, "update", &msg);
+                                    let _ = this.update(cx, |this, cx| {
+                                        this.installing = false;
+                                        cx.notify();
+                                    });
+                                }
+                                Err(e) => {
+                                    crate::diag::record(0, "update", &e);
+                                    let _ = this.update(cx, |this, cx| {
+                                        this.installing = false;
+                                        this.install_error = Some(e);
+                                        cx.notify();
+                                    });
+                                    cx.update(|cx| cx.open_url(&url_fb));
+                                }
+                            }
+                        }).detach();
+                    } else {
+                        cx.open_url(&url);
+                    }
+                })),
             )
             .child(
                 div()
                     .id("update-hide")
                     .group("update-hide-g")
+                    .flex_none()
                     .size(u(24.))
                     .flex()
                     .items_center()
                     .justify_center()
-                    .rounded(u(crate::design::resolved().radii.pill))
+                    .rounded(u(r_ub.radii.pill))
                     .text_color(rgb(theme::faint()))
                     .cursor_pointer()
                     .hover(|s| s.bg(rgb(theme::hover())).text_color(rgb(theme::text())))

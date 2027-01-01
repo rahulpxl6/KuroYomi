@@ -216,21 +216,40 @@ impl Settings {
             prefs.split_tall,
             |p, v| p.split_tall = v,
         );
+        let bright_pct = if prefs.reader_brightness == 0 { 100 } else { prefs.reader_brightness.clamp(45, 100) };
+        let store_br = self.store.clone();
         let reader_brightness = row(
             "Brightness",
             "Dims bright pages while reading.",
-            choice_group(
-                crate::reader::BRIGHTNESS_LEVELS
-                    .into_iter()
-                    .enumerate()
-                    .map(|(i, (val, lbl))| {
-                        let store = self.store.clone();
-                        choice_item(("reader-bright", i), lbl, prefs.reader_brightness == val)
-                            .on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_brightness = val)))
-                            .into_any_element()
-                    })
-                    .collect(),
-            ),
+            div()
+                .flex()
+                .items_center()
+                .gap(u(10.))
+                .child(ui::range_slider(
+                    "reader-bright-slider",
+                    bright_pct as f32,
+                    45.,
+                    100.,
+                    5.,
+                    180.,
+                    move |next, _, cx| {
+                        let pct = next.round().clamp(45., 100.) as u32;
+                        let stored = if pct >= 100 { 0 } else { pct };
+                        store_br.update(cx, |s, cx| {
+                            if s.prefs().reader_brightness != stored {
+                                s.edit_prefs(cx, |p| p.reader_brightness = stored);
+                            }
+                        });
+                    },
+                ))
+                .child(
+                    div()
+                        .w(u(40.))
+                        .font_family(fonts::mono())
+                        .text_size(u(12.))
+                        .text_color(rgb(theme::body()))
+                        .child(format!("{bright_pct}%")),
+                ),
         );
         let reader_tint = row(
             "Color filter",
@@ -248,22 +267,40 @@ impl Settings {
                     .collect(),
             ),
         );
-        let warm_eff = if prefs.reader_warm_strength == 0 { 28 } else { prefs.reader_warm_strength };
+        let warm_eff = if prefs.reader_warm_strength == 0 { 28 } else { prefs.reader_warm_strength.clamp(10, 60) };
         let warm_row = (prefs.reader_tint == "warm").then(|| {
+            let store_wm = self.store.clone();
             row(
                 "Warm tint strength",
                 "Intensity of the warm eye-comfort overlay.",
-                choice_group(
-                    [(18u32, "Light"), (28, "Soft"), (40, "Medium"), (52, "Strong")]
-                        .into_iter()
-                        .map(|(v, lbl)| {
-                            let store = self.store.clone();
-                            choice_item(("warm", v as usize), lbl, warm_eff == v)
-                                .on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_warm_strength = v)))
-                                .into_any_element()
-                        })
-                        .collect(),
-                ),
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(u(10.))
+                    .child(ui::range_slider(
+                        "reader-warm-slider",
+                        warm_eff as f32,
+                        10.,
+                        60.,
+                        2.,
+                        180.,
+                        move |next, _, cx| {
+                            let val = next.round().clamp(10., 60.) as u32;
+                            store_wm.update(cx, |s, cx| {
+                                if s.prefs().reader_warm_strength != val {
+                                    s.edit_prefs(cx, |p| p.reader_warm_strength = val);
+                                }
+                            });
+                        },
+                    ))
+                    .child(
+                        div()
+                            .w(u(40.))
+                            .font_family(fonts::mono())
+                            .text_size(u(12.))
+                            .text_color(rgb(theme::body()))
+                            .child(format!("{warm_eff}%")),
+                    ),
             )
         });
 
