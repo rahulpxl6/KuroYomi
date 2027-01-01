@@ -1248,7 +1248,7 @@ impl Render for Saved {
                                     }))
                             })
                             .children((select_mode && sel_count > 0).then(|| {
-                                ui::confirm_button("saved-del-sel", format!("Delete ({sel_count})"), "Click again", confirming_sel).on_click(cx.listener(|this, _, _, cx| {
+                                ui::confirm_button("saved-del-sel", format!("Delete ({sel_count})"), ui::confirm_label("delete"), confirming_sel).on_click(cx.listener(|this, _, _, cx| {
                                     if this.confirm_sel.take().is_some_and(|t| t.elapsed() <= crate::ui::CONFIRM_FOR) {
                                         this.confirm_sel_task = None;
                                         this.delete_selected(cx);
@@ -1271,7 +1271,7 @@ impl Render for Saved {
                                 }))
                             }))
                             .children((count > 0).then(|| {
-                                ui::confirm_button("saved-del-read", "Delete read", "Click again", confirming_read).on_click(cx.listener(|this, _, _, cx| {
+                                ui::confirm_button("saved-del-read", "Delete read", ui::confirm_label("delete read"), confirming_read).on_click(cx.listener(|this, _, _, cx| {
                                     if this.confirm_read.take().is_some_and(|t| t.elapsed() <= crate::ui::CONFIRM_FOR) {
                                         this.confirm_read_task = None;
                                         this.delete_read(cx);
@@ -1295,7 +1295,7 @@ impl Render for Saved {
                                 }))
                             }))
                             .children((count > 0).then(|| {
-                                ui::confirm_button("saved-del-all", delete_label, "Click again", confirming).on_click(cx.listener(|this, _, _, cx| {
+                                ui::confirm_button("saved-del-all", delete_label, ui::confirm_label("delete all"), confirming).on_click(cx.listener(|this, _, _, cx| {
                                     if this.confirm_all.take().is_some_and(|t| t.elapsed() <= crate::ui::CONFIRM_FOR) {
                                         this.confirm_task = None;
                                         this.delete_all(cx);

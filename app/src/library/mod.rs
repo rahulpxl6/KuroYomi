@@ -2785,7 +2785,7 @@ impl Render for Library {
                     cx.notify();
                 }))
                 .child(
-                    crate::ui::modal_shell("smart-dialog", 420.)
+                    crate::ui::modal_shell_frame("smart-dialog", 420.)
                         .on_click(|_, _, cx| cx.stop_propagation())
                         .child(crate::ui::modal_header(
                             "Dynamic smart categories",
@@ -2919,7 +2919,7 @@ impl Render for Library {
                     cx.notify();
                 }))
                 .child(
-                    crate::ui::modal_shell("presets-dialog", 440.)
+                    crate::ui::modal_shell_frame("presets-dialog", 440.)
                         .on_click(|_, _, cx| cx.stop_propagation())
                         .child(crate::ui::modal_header(
                             "Saved view presets",

@@ -31,6 +31,7 @@ pub(super) fn anchor_icon(anchor: &str) -> Option<&'static str> {
         ids::APP_LOGO_MODE => Some("icons/layers.svg"),
         ids::APP_LOGO_COLOR => Some("icons/star.svg"),
         ids::APP_COVER_BACKDROP => Some("icons/panorama.svg"),
+        ids::APP_CARD_GLOW => Some("icons/zap.svg"),
         ids::APP_ADAPTIVE_ACCENT => Some("icons/sun.svg"),
         ids::APP_SIDEBAR_ITEMS => Some("icons/sidebar.svg"),
         ids::APP_REL_TS => Some("icons/refresh.svg"),
@@ -358,6 +359,7 @@ pub(crate) fn classify_note_tone(text: &str) -> NoteTone {
     }
     let is_warn = [
         "click again",
+        "confirm ",
         "warning",
         "unsaved",
         "turned off",

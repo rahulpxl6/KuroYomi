@@ -1213,19 +1213,20 @@ impl Settings {
             cx.background_executor().timer(ui::CONFIRM_FOR).await;
             let _ = this.update(cx, |this, cx| {
                 this.clear_confirms();
-                if this.pin_note.starts_with("Click again") {
+                let is_armed_note = |s: &str| s.starts_with("Confirm ") || s.starts_with("Click again");
+                if is_armed_note(&this.pin_note) {
                     this.pin_note.clear();
                 }
-                if this.disk_note.starts_with("Click again") {
+                if is_armed_note(&this.disk_note) {
                     this.disk_note.clear();
                 }
-                if this.maint_note.starts_with("Click again") {
+                if is_armed_note(&this.maint_note) {
                     this.maint_note.clear();
                 }
-                if this.webdav_note.starts_with("Click again") {
+                if is_armed_note(&this.webdav_note) {
                     this.webdav_note.clear();
                 }
-                if this.gdrive_note.starts_with("Click again") {
+                if is_armed_note(&this.gdrive_note) {
                     this.gdrive_note.clear();
                 }
                 cx.notify();
@@ -1434,6 +1435,7 @@ impl Settings {
                 | schema::ids::APP_DESIGN_EDGE
                 | schema::ids::APP_DESIGN_FAMILIES
                 | schema::ids::APP_DESIGN_OVERRIDES
+                | schema::ids::APP_DESIGN_TITLEBAR
                 | schema::ids::APP_DESIGN_COMING_SOON
         );
         if self.design_studio_open {

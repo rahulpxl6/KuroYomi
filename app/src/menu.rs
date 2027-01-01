@@ -574,7 +574,7 @@ impl SeriesMenu {
                     }
                 })))
         });
-        let panel = ui::modal_shell("duplicate-panel", 460.)
+        let panel = ui::modal_shell_frame("duplicate-panel", 460.)
             .on_click(|_, _, cx| cx.stop_propagation())
             .child(ui::modal_header(
                 "Possible duplicates",
@@ -915,7 +915,7 @@ impl SeriesMenu {
                     .when(!read_on_disk.is_empty(), |d| {
                         d.child(
                             if confirm_rd {
-                                ui::context_menu_item_armed("delete-read", Some("icons/close.svg"), "Click again to delete read")
+                                ui::context_menu_item_armed("delete-read", Some("icons/close.svg"), ui::confirm_label("delete read"))
                             } else {
                                 item("delete-read", "icons/close.svg", "Delete read chapters", None, true, MenuCmd::DeleteRead)
                             }
@@ -944,7 +944,7 @@ impl SeriesMenu {
                     })
                     .child(
                         if confirm {
-                            ui::context_menu_item_armed("delete-all", Some("icons/close.svg"), "Click again to delete all")
+                            ui::context_menu_item_armed("delete-all", Some("icons/close.svg"), ui::confirm_label("delete all"))
                         } else {
                             item("delete-all", "icons/close.svg", "Delete all chapters", None, true, MenuCmd::DeleteAll)
                         }

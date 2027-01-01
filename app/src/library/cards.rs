@@ -121,6 +121,9 @@ impl Library {
             .take(CONTINUE_READING_SIZE)
             .map(|ix| {
                 let image = self.cover_of(ix, cx);
+                let cover_rgb = self.cover_key_of(ix, cx).as_deref().and_then(crate::covers::dominant_rgb);
+                let prefs_glow = self.store.read(cx).prefs();
+                let glow_bg = crate::ui::card_glow_bg(cover_rgb, true, false, prefs_glow);
                 let s = &self.series[ix];
                 let disp_title = self.store.read(cx).display_title(&s.source, s.url(), s.title()).to_string();
                 let p = s.progress.clone().unwrap_or_else(|| unreachable!());
@@ -143,6 +146,7 @@ impl Library {
                 let r = crate::design::resolved();
                 let resume_rad = r.radii.btn;
                 crate::ui::continue_card_frame(("shelf", ix), &r)
+                    .relative()
                     .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                         let s = &this.series[ix];
                         let source = this.registry.read(cx).source_or_saved(&s.source, &s.source_name);
@@ -152,6 +156,7 @@ impl Library {
                     .w(u(w))
                     .cursor_pointer()
                     .hover(|d| d.bg(rgb(theme::hover())))
+                    .when_some(glow_bg, |d, bg| d.child(div().absolute().inset_0().bg(bg)))
                     .child(
                         div()
                             .id(("shelf-cover", ix))

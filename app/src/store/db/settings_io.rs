@@ -261,6 +261,10 @@ pub(super) fn settings_inner(d: &Data, encrypt: bool, preserved: Option<&HashMap
             ("app_icon_shape", text(&p.app_icon_shape)),
             ("app_icon_glyph", text(&p.app_icon_glyph)),
             ("app_icon_fixed_accent", flag(p.app_icon_fixed_accent)),
+            ("card_glow_off", flag(p.card_glow_off)),
+            ("card_glow_source", text(&p.card_glow_source)),
+            ("card_glow_mode", text(&p.card_glow_mode)),
+            ("card_glow_intensity", int(p.card_glow_intensity as i64)),
             ("zoom", d.zoom.map_or(Sql::Null, |z| Sql::Real(z as f64))),
             ("solver_url", text(&d.solver_url)),
             ("page_cache_mb", opt(d.page_cache_mb)),
@@ -586,6 +590,10 @@ pub(super) fn apply_settings(
     p.app_icon_shape = txt("app_icon_shape", &p.app_icon_shape);
     p.app_icon_glyph = txt("app_icon_glyph", &p.app_icon_glyph);
     p.app_icon_fixed_accent = on("app_icon_fixed_accent", p.app_icon_fixed_accent);
+    p.card_glow_off = on("card_glow_off", p.card_glow_off);
+    p.card_glow_source = txt("card_glow_source", &p.card_glow_source);
+    p.card_glow_mode = txt("card_glow_mode", &p.card_glow_mode);
+    p.card_glow_intensity = num("card_glow_intensity", p.card_glow_intensity as i64).clamp(0, 45) as u8;
     d.zoom = match scalars.get("zoom") {
         Some(Sql::Real(z)) => Some(*z as f32),
         Some(Sql::Null) => None,

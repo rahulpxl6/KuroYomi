@@ -1131,7 +1131,7 @@ impl Tracking {
                     .items_center()
                     .gap(u(6.))
                     .child(div().text_size(u(11.5)).text_color(rgb(theme::danger_text())).child(format!("Delete from {}?", track::name(tracker))))
-                    .child(ui::action_button_compact(id("del-confirm"), "Confirm remove", ui::ButtonTone::Danger).on_click(cx.listener(move |this, _, _, cx| {
+                    .child(ui::action_button_compact(id("del-confirm"), ui::confirm_label("remove"), ui::ButtonTone::Danger).on_click(cx.listener(move |this, _, _, cx| {
                         this.delete_remote(tracker, cx);
                     })))
                     .child(ui::action_button_compact(id("del-cancel"), "Cancel", ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
@@ -1300,11 +1300,11 @@ impl Tracking {
         let private_pill = t.private.then(|| ui::status_pill("Private", ui::StatusTone::Neutral));
         let unlink_armed = self.confirm_unlink == Some(tracker);
         let unlink_tip: SharedString = if queued_here {
-            "Click again to unlink locally (clears pending offline updates). Entry stays on site.".into()
+            "Confirm unlink locally? Pending offline updates will clear; entry stays on site.".into()
         } else {
             "Unlink locally; entry stays on site.".into()
         };
-        let unlink_btn = ui::confirm_button_compact(id("remove", 0), "Unlink", "Confirm?", unlink_armed)
+        let unlink_btn = ui::confirm_button_compact(id("remove", 0), "Unlink", ui::confirm_label("unlink"), unlink_armed)
             .tooltip(move |_, cx| cx.new(|_| crate::Tip(unlink_tip.clone())).into())
             .on_click(cx.listener(move |this, _, _, cx| {
                 if this.confirm_unlink != Some(tracker) {

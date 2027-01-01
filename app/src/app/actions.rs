@@ -292,16 +292,47 @@ impl Root {
         .detach();
     }
 
+    fn classify_toast_tone(msg: &str, is_error: bool) -> ui::ToastTone {
+        if is_error {
+            return ui::ToastTone::Error;
+        }
+        let low = msg.to_ascii_lowercase();
+        if ["saved", "copied", "added", "restored", "cleared", "deleted", "removed", "migrated", "updated", "reset ", "done"]
+            .iter()
+            .any(|k| low.contains(k))
+        {
+            ui::ToastTone::Ok
+        } else if ["paused", "warning", "skipped", "could not", "cannot", "offline", "limit"]
+            .iter()
+            .any(|k| low.contains(k))
+        {
+            ui::ToastTone::Warn
+        } else {
+            ui::ToastTone::Info
+        }
+    }
+
     pub(crate) fn show_toast(&mut self, msg: String, is_error: bool, cx: &mut Context<Self>) {
+        let tone = Self::classify_toast_tone(&msg, is_error);
+        self.show_toast_toned(msg, tone, cx);
+    }
+
+    pub(crate) fn show_toast_toned(&mut self, msg: String, tone: ui::ToastTone, cx: &mut Context<Self>) {
         self.toast_seq = self.toast_seq.wrapping_add(1);
         let seq = self.toast_seq;
-        self.toast = Some((msg, is_error, seq));
+        push_toast_bounded(&mut self.toasts, ToastEntry { msg, tone, seq }, MAX_VISIBLE_TOASTS);
+        let dur = if tone == ui::ToastTone::Error {
+            std::time::Duration::from_secs(7)
+        } else {
+            std::time::Duration::from_secs(5)
+        };
         cx.notify();
         cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(std::time::Duration::from_secs(5)).await;
+            cx.background_executor().timer(dur).await;
             let _ = this.update(cx, |this, cx| {
-                if this.toast.as_ref().is_some_and(|(_, _, s)| *s == seq) {
-                    this.toast = None;
+                let before = this.toasts.len();
+                this.toasts.retain(|t| t.seq != seq);
+                if this.toasts.len() != before {
                     cx.notify();
                 }
             });
@@ -401,29 +432,53 @@ impl Root {
     }
 
     pub(super) fn render_toast(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
-        if self.locked {
+        if self.locked || self.toasts.is_empty() {
             return None;
         }
-        let (note, is_err, seq) = self.toast.clone()?;
         let layout = self.bottom_overlay_layout(cx);
         let bottom_px = layout.toast_bottom;
-        let tone = if is_err { ui::ToastTone::Error } else { ui::ToastTone::Neutral };
-        let dismiss = ui::action_button_compact("app-toast-dismiss", "Dismiss", ui::ButtonTone::Secondary)
-            .h(u(24.))
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.toast = None;
-                cx.notify();
-            }))
-            .into_any_element();
-        let toast_el = ui::toast(
-            "app-toast",
-            note,
-            tone,
-            Some((SharedString::from(format!("toast-cd-{seq}")), std::time::Duration::from_secs(5))),
-            None,
-            Some(dismiss),
-        );
-        Some(div().absolute().right(u(20.)).bottom(u(bottom_px)).child(toast_el))
+        let items: Vec<gpui::Stateful<gpui::Div>> = self
+            .toasts
+            .iter()
+            .map(|entry| {
+                let seq = entry.seq;
+                let dur = if entry.tone == ui::ToastTone::Error {
+                    std::time::Duration::from_secs(7)
+                } else {
+                    std::time::Duration::from_secs(5)
+                };
+                let dismiss = ui::action_button_compact(
+                    SharedString::from(format!("app-toast-dismiss-{seq}")),
+                    "Dismiss",
+                    ui::ButtonTone::Secondary,
+                )
+                .h(u(24.))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.toasts.retain(|t| t.seq != seq);
+                    cx.notify();
+                }))
+                .into_any_element();
+                ui::toast(
+                    SharedString::from(format!("app-toast-{seq}")),
+                    entry.msg.clone(),
+                    entry.tone,
+                    Some((SharedString::from(format!("toast-cd-{seq}")), dur)),
+                    None,
+                    Some(dismiss),
+                )
+            })
+            .collect();
+        Some(
+            div()
+                .absolute()
+                .right(u(20.))
+                .bottom(u(bottom_px))
+                .flex()
+                .flex_col()
+                .items_end()
+                .gap(u(8.))
+                .children(items),
+        )
     }
 
     pub(crate) fn open_manga(&mut self, ev: &OpenManga, window: &mut Window, cx: &mut Context<Self>) {

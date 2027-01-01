@@ -2403,7 +2403,7 @@ impl Render for Migrate {
             .map(|(name, on)| {
                 let is_del = name == "Delete downloads";
                 let label = if is_del && !on && del_armed {
-                    "Delete old files? (confirm)".to_string()
+                    ui::confirm_label("delete old files")
                 } else {
                     name.to_string()
                 };
@@ -2479,7 +2479,7 @@ impl Render for Migrate {
             .flex_wrap()
             .gap(u(10.))
             .child(
-                ui::confirm_button("migrate-cancel", "Cancel", "Cancel queue?", cancel_armed)
+                ui::confirm_button("migrate-cancel", "Cancel", ui::confirm_label("cancel"), cancel_armed)
                     .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
             )
             .when(!self.queue.is_empty(), |d| {

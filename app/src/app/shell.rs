@@ -606,7 +606,12 @@ impl Root {
                             .flatten(),
                         |d, note| {
                             let d_spec = design::resolved();
-                            let bottom = 20. + self.bulk_dock_bottom_inset(cx);
+                            // Lift legacy notice out of bottom-right Undo/toast collision on compact widths (`ca-bn-A`).
+                            let bottom = if self.toasts.is_empty() && !overlays.show_app_banner {
+                                20. + self.bulk_dock_bottom_inset(cx)
+                            } else {
+                                (overlays.toast_bottom + (self.toasts.len() as f32 * 52.)).min(180.)
+                            };
                             d.child(ui::apply_overlay_rim_stateful(
                                 div()
                                     .id("legacy-data-notice")
@@ -614,7 +619,7 @@ impl Root {
                                     .absolute()
                                     .left(u(20.))
                                     .bottom(u(bottom))
-                                    .max_w(u(480.))
+                                    .max_w(u(380.))
                                     .px(u(14.))
                                     .py(u(10.))
                                     .rounded(u(d_spec.radii.ctrl))
@@ -622,7 +627,7 @@ impl Root {
                                     .shadow_lg()
                                     .flex()
                                     .items_center()
-                                    .gap(u(12.))
+                                    .gap(u(10.))
                                     .child(
                                         div()
                                             .flex_1()
@@ -632,8 +637,7 @@ impl Root {
                                             .child(note),
                                     )
                                     .child(
-                                        ui::action_button("legacy-data-dismiss", "Dismiss", ui::ButtonTone::Secondary)
-                                            .h(u(26.))
+                                        ui::action_button_compact("legacy-data-dismiss", "Dismiss", ui::ButtonTone::Secondary)
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.legacy_data_notice = None;
                                                 cx.notify();

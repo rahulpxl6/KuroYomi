@@ -107,6 +107,15 @@ impl Library {
         }
     }
 
+    pub(super) fn cover_key_of(&self, ix: usize, cx: &App) -> Option<String> {
+        let s = &self.series[ix];
+        let store = self.store.read(cx);
+        if let Some(path) = store.override_cover(&s.source, s.url()) {
+            return Some(format!("ovcover:{}:{}", store.overrides_gen(), path.display()));
+        }
+        s.manga["thumbnailUrl"].as_str().map(str::to_string)
+    }
+
     pub(super) fn cover_of(&mut self, ix: usize, cx: &mut Context<Self>) -> Option<Arc<gpui::RenderImage>> {
         let s = &self.series[ix];
         let custom_cover = self.store.read(cx).override_cover(&s.source, s.url());

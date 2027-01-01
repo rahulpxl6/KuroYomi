@@ -2,7 +2,7 @@
 
 use crate::{theme, u};
 use gpui::{
-    ElementId, FontStyle, FontWeight, HighlightStyle, InteractiveText, IntoElement, ParentElement, SharedString,
+    AppContext, ElementId, FontStyle, FontWeight, HighlightStyle, InteractiveText, IntoElement, ParentElement, SharedString,
     Styled, StyledText, UnderlineStyle, div, prelude::FluentBuilder, px, rgb,
 };
 use std::ops::Range;
@@ -13,6 +13,8 @@ pub struct Block {
     pub bullet: bool,
     /// A blank line came before it.
     pub gap: bool,
+    /// Heading level (`0` = paragraph, `1..=6` = Markdown H1–H6).
+    pub heading: u8,
     pub bold: Vec<Range<usize>>,
     pub italic: Vec<Range<usize>>,
     pub links: Vec<(Range<usize>, String)>,
@@ -736,13 +738,13 @@ fn link(s: &str) -> Option<(&str, &str, usize)> {
     Some((&s[1..close], url, end + 1))
 }
 
-/// Parses an ATX heading prefix (`# ` .. `###### `), leaving `#hashtag` and `#1` untouched.
-fn strip_heading_prefix(line: &str) -> Option<&str> {
+/// Parses an ATX heading prefix (`# ` .. `###### `), returning `(level, text)` and leaving `#hashtag` and `#1` untouched.
+fn strip_heading_prefix(line: &str) -> Option<(u8, &str)> {
     let hashes = line.bytes().take_while(|&b| b == b'#').count();
     if (1..=6).contains(&hashes) {
         let rest = &line[hashes..];
         if rest.is_empty() || rest.starts_with(char::is_whitespace) {
-            return Some(rest.trim_start());
+            return Some((hashes as u8, rest.trim_start()));
         }
     }
     None
@@ -761,20 +763,20 @@ pub fn parse(src: &str) -> Vec<Block> {
             gap = !blocks.is_empty();
             continue;
         }
-        let mut heading = false;
+        let mut heading = 0u8;
         let (bullet, body) = match line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")).or_else(|| line.strip_prefix("• ")) {
             Some(b) => (true, b),
             None => match strip_heading_prefix(line) {
-                Some(h) => {
-                    heading = true;
+                Some((lvl, h)) => {
+                    heading = lvl;
                     (false, h)
                 }
                 None => (false, line),
             },
         };
-        let mut b = Block { bullet, gap, ..Default::default() };
+        let mut b = Block { bullet, gap, heading, ..Default::default() };
         inline(body, &mut b);
-        if heading && !b.text.is_empty() {
+        if heading > 0 && !b.text.is_empty() {
             b.bold.push(0..b.text.len());
         }
         if !b.text.trim().is_empty() {
@@ -946,6 +948,27 @@ fn clip(rs: &[Range<usize>], r: &Range<usize>) -> Vec<Range<usize>> {
         .collect()
 }
 
+fn link_tooltip_for_index(
+    links: &[(Range<usize>, String)],
+    idx: usize,
+    cx: &mut gpui::App,
+) -> Option<gpui::AnyView> {
+    let url = links
+        .iter()
+        .find(|(r, u)| r.start <= idx && idx < r.end && is_http_url(u))
+        .map(|(_, u)| u.clone())?;
+    Some(cx.new(|_| crate::Tip(url.into())).into())
+}
+
+fn heading_style(level: u8) -> Option<(f32, FontWeight, f32)> {
+    match level {
+        1 => Some((19., FontWeight::BOLD, 8.)),
+        2 => Some((16.5, FontWeight::SEMIBOLD, 6.)),
+        3..=6 => Some((14.5, FontWeight::SEMIBOLD, 4.)),
+        _ => None,
+    }
+}
+
 /// An RTL paragraph as short, separately shaped tokens laid out right-to-left,
 /// so gpui never has to wrap RTL text itself.
 fn render_rtl_block(mount_id: u64, block_ix: usize, b: &Block) -> impl IntoElement {
@@ -970,6 +993,7 @@ fn render_rtl_block(mount_id: u64, block_ix: usize, b: &Block) -> impl IntoEleme
                 };
                 let urls: Vec<String> = sub.links.iter().map(|l| l.1.clone()).collect();
                 let ranges: Vec<Range<usize>> = sub.links.iter().map(|l| l.0.clone()).collect();
+                let tip_links: Vec<(Range<usize>, String)> = sub.links.clone();
                 let text = StyledText::new(SharedString::from(sub.text.clone()))
                     .with_highlights(highlights(&sub));
                 let text = InteractiveText::new(rtl_token_id(mount_id, block_ix, ti), text)
@@ -978,7 +1002,8 @@ fn render_rtl_block(mount_id: u64, block_ix: usize, b: &Block) -> impl IntoEleme
                         if is_http_url(url) {
                             cx.open_url(url);
                         }
-                    });
+                    })
+                    .tooltip(move |idx, _, cx| link_tooltip_for_index(&tip_links, idx, cx));
                 div().min_w_0().max_w_full().child(text)
             })
             .collect();
@@ -999,7 +1024,17 @@ pub fn render_blocks(mount_id: u64, blocks: &[Block]) -> gpui::Div {
         .flex_col()
         .gap(u(2.))
         .children(blocks.iter().enumerate().map(|(i, b)| {
-            let row = div().w_full().flex().when(b.gap, |d| d.mt(u(12.)));
+            let h_style = heading_style(b.heading);
+            let row = div()
+                .w_full()
+                .flex()
+                .when(b.gap, |d| d.mt(u(12.)))
+                .when_some(h_style, |d, (sz, wt, top)| {
+                    d.when(!b.gap && i > 0, |d| d.mt(u(top)))
+                        .text_size(u(sz))
+                        .font_weight(wt)
+                        .text_color(rgb(theme::text()))
+                });
             if is_rtl_block(&b.text) {
                 let content = render_rtl_block(mount_id, i, b);
                 return if b.bullet {
@@ -1015,15 +1050,17 @@ pub fn render_blocks(mount_id: u64, blocks: &[Block]) -> gpui::Div {
             }
             let urls: Vec<String> = b.links.iter().map(|l| l.1.clone()).collect();
             let ranges: Vec<Range<usize>> = b.links.iter().map(|l| l.0.clone()).collect();
+            let tip_links: Vec<(Range<usize>, String)> = b.links.clone();
             let text =
                 StyledText::new(SharedString::from(b.text.clone())).with_highlights(highlights(b));
-            let text =
-                InteractiveText::new(block_id(mount_id, i), text).on_click(ranges, move |ix, _, cx| {
+            let text = InteractiveText::new(block_id(mount_id, i), text)
+                .on_click(ranges, move |ix, _, cx| {
                     let url = &urls[ix];
                     if is_http_url(url) {
                         cx.open_url(url);
                     }
-                });
+                })
+                .tooltip(move |idx, _, cx| link_tooltip_for_index(&tip_links, idx, cx));
             if b.bullet {
                 row.gap(u(8.))
                     .pl(u(4.))
@@ -1243,5 +1280,17 @@ mod tests {
         let empty_a = parse("<p><a href=\"https://empty.test\"></a>after</p>");
         assert_eq!(empty_a[0].text, "after");
         assert!(empty_a[0].links.is_empty());
+    }
+
+    #[test]
+    fn heading_levels_preserve_scale_metadata() {
+        let blocks = parse("# Title\n## Section\n### Detail\n#hashtag");
+        assert_eq!(blocks.len(), 4);
+        assert_eq!(blocks[0].heading, 1);
+        assert_eq!(blocks[1].heading, 2);
+        assert_eq!(blocks[2].heading, 3);
+        assert_eq!(blocks[3].heading, 0);
+        assert!(heading_style(1).unwrap().0 > heading_style(2).unwrap().0);
+        assert!(heading_style(2).unwrap().0 > heading_style(3).unwrap().0);
     }
 }

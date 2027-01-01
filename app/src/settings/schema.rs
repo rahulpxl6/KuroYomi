@@ -17,12 +17,14 @@ pub(crate) mod ids {
     pub(crate) const APP_DESIGN_EDGE: &str = "app-design-edge";
     pub(crate) const APP_DESIGN_FAMILIES: &str = "app-design-families";
     pub(crate) const APP_DESIGN_OVERRIDES: &str = "app-design-overrides";
+    pub(crate) const APP_DESIGN_TITLEBAR: &str = "app-design-titlebar";
     pub(crate) const APP_DESIGN_COMING_SOON: &str = "app-design-coming-soon";
     pub(crate) const APP_LOGO_STYLE: &str = "app-logo-style";
     pub(crate) const APP_LOGO_GLYPH: &str = "app-logo-glyph";
     pub(crate) const APP_LOGO_MODE: &str = "app-logo-mode";
     pub(crate) const APP_LOGO_COLOR: &str = "app-logo-color";
     pub(crate) const APP_COVER_BACKDROP: &str = "app-cover-backdrop";
+    pub(crate) const APP_CARD_GLOW: &str = "app-card-glow";
     pub(crate) const APP_ADAPTIVE_ACCENT: &str = "app-adaptive-accent";
     pub(crate) const APP_SIDEBAR_ITEMS: &str = "app-sidebar-items";
     pub(crate) const APP_REL_TS: &str = "app-rel-ts";
@@ -296,12 +298,14 @@ pub(crate) const SETTINGS_SCHEMA: &[SettingEntry] = &[
     SettingEntry { id: "app-design-edge", anchor: ids::APP_DESIGN_EDGE, page: SettingsPage::Appearance, section: "Design Studio", title: "Edge & surface style", keywords: "pure tinted wash neutral hairline solid fill elevated dot soft glow rim top specular border reset", condition: SettingCondition::Always },
     SettingEntry { id: "app-design-families", anchor: ids::APP_DESIGN_FAMILIES, page: SettingsPage::Appearance, section: "Design Studio", title: "Controls & surfaces", keywords: "tokens palette chrome sidebar headers buttons toggles navigation controls segmented tabs inputs cards updates series panel rows settings bulk undo modals drawers menus stats reader empty filters extensions trackers app lock variant customize reset", condition: SettingCondition::Always },
     SettingEntry { id: "app-design-overrides", anchor: ids::APP_DESIGN_OVERRIDES, page: SettingsPage::Appearance, section: "Design Studio", title: "Fine-tune layout & shapes", keywords: "radius scale square corner hero cta crisp pill badge shape sidebar counter density compact comfortable spacious stealth privacy filter summary genre strikethrough exclude filmstrip page strip dial picker reset", condition: SettingCondition::Always },
+    SettingEntry { id: "app-design-titlebar", anchor: ids::APP_DESIGN_TITLEBAR, page: SettingsPage::Appearance, section: "Design Studio", title: "Titlebar customization", keywords: "titlebar header layout left only center path breadcrumb logo kanji hide show option", condition: SettingCondition::Always },
     SettingEntry { id: "app-design-coming-soon", anchor: ids::APP_DESIGN_COMING_SOON, page: SettingsPage::Appearance, section: "Design Studio", title: "Upcoming styles", keywords: "grayscale text smoothing cleartype subpixel anti-aliasing aa oled dark coming soon planned", condition: SettingCondition::Always },
     SettingEntry { id: "app-logo-style", anchor: ids::APP_LOGO_STYLE, page: SettingsPage::Appearance, section: "KuroYomi Logo Studio", title: "KuroYomi Logo Studio — design style", keywords: "app icon logo gen brush neon panel eclipse glass hanko cyber peel violet bloom signature rim obsidian flat manga glyph transparent", condition: SettingCondition::Always },
     SettingEntry { id: "app-logo-glyph", anchor: ids::APP_LOGO_GLYPH, page: SettingsPage::Appearance, section: "KuroYomi Logo Studio", title: "KuroYomi Logo Studio — kanji mark", keywords: "kanji mark glyph surprise random icon", condition: SettingCondition::Always },
     SettingEntry { id: "app-logo-mode", anchor: ids::APP_LOGO_MODE, page: SettingsPage::Appearance, section: "KuroYomi Logo Studio", title: "Icon surface", keywords: "transparent glyph auto framed obsidian true black crisp pearl light dark amoled taskbar titlebar", condition: SettingCondition::Always },
     SettingEntry { id: "app-logo-color", anchor: ids::APP_LOGO_COLOR, page: SettingsPage::Appearance, section: "KuroYomi Logo Studio", title: "Icon accent color", keywords: "signature violet follow app accent logo", condition: SettingCondition::Always },
     SettingEntry { id: "app-cover-backdrop", anchor: ids::APP_COVER_BACKDROP, page: SettingsPage::Appearance, section: "Series page & navigation", title: "Cover backdrop", keywords: "series page hero blur banner hide", condition: SettingCondition::Always },
+    SettingEntry { id: "app-card-glow", anchor: ids::APP_CARD_GLOW, page: SettingsPage::Appearance, section: "Card glow", title: "Card glow & color diffusion", keywords: "glow wash inner ambient cover color accent intensity hover continue reading hybrid", condition: SettingCondition::Always },
     SettingEntry { id: "app-adaptive-accent", anchor: ids::APP_ADAPTIVE_ACCENT, page: SettingsPage::Appearance, section: "Series page & navigation", title: "Cover-adaptive accent", keywords: "dynamic color tint series", condition: SettingCondition::Always },
     SettingEntry { id: "app-sidebar-items", anchor: ids::APP_SIDEBAR_ITEMS, page: SettingsPage::Appearance, section: "Series page & navigation", title: "Sidebar navigation items", keywords: "hide updates feed history rail", condition: SettingCondition::Always },
     SettingEntry { id: "app-rel-ts", anchor: ids::APP_REL_TS, page: SettingsPage::Appearance, section: "Dates & timestamps", title: "Relative timestamps", keywords: "ago relative date", condition: SettingCondition::Always },
@@ -546,12 +550,14 @@ mod tests {
             ids::APP_DESIGN_EDGE => "APP_DESIGN_EDGE",
             ids::APP_DESIGN_FAMILIES => "APP_DESIGN_FAMILIES",
             ids::APP_DESIGN_OVERRIDES => "APP_DESIGN_OVERRIDES",
+            ids::APP_DESIGN_TITLEBAR => "APP_DESIGN_TITLEBAR",
             ids::APP_DESIGN_COMING_SOON => "APP_DESIGN_COMING_SOON",
             ids::APP_LOGO_STYLE => "APP_LOGO_STYLE",
             ids::APP_LOGO_GLYPH => "APP_LOGO_GLYPH",
             ids::APP_LOGO_MODE => "APP_LOGO_MODE",
             ids::APP_LOGO_COLOR => "APP_LOGO_COLOR",
             ids::APP_COVER_BACKDROP => "APP_COVER_BACKDROP",
+            ids::APP_CARD_GLOW => "APP_CARD_GLOW",
             ids::APP_ADAPTIVE_ACCENT => "APP_ADAPTIVE_ACCENT",
             ids::APP_SIDEBAR_ITEMS => "APP_SIDEBAR_ITEMS",
             ids::APP_REL_TS => "APP_REL_TS",

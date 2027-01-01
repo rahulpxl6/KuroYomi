@@ -821,7 +821,7 @@ pub(crate) struct Root {
     pending_lock_focus: bool,
     stealth_chrome_applied: Option<bool>,
     legacy_data_notice: Option<String>,
-    toast: Option<(String, bool, u64)>,
+    toasts: std::collections::VecDeque<ToastEntry>,
     toast_seq: u64,
     clearing_cookies: bool,
     host_handle: Arc<Host>,
@@ -832,6 +832,47 @@ pub(crate) struct Root {
     lock_timer_on: bool,
     pub(crate) focus: gpui::FocusHandle,
     _subs: Vec<Subscription>,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct ToastEntry {
+    pub(super) msg: String,
+    pub(super) tone: ui::ToastTone,
+    pub(super) seq: u64,
+}
+
+pub(super) const MAX_VISIBLE_TOASTS: usize = 3;
+
+/// Inserts `entry` into `queue` capped at `max_len`, evicting the oldest non-error toast first
+/// so unread error notifications are never dropped (`Lab v2` Tab 19 `ca-bn-A`).
+pub(super) fn push_toast_bounded(queue: &mut std::collections::VecDeque<ToastEntry>, entry: ToastEntry, max_len: usize) {
+    if max_len == 0 {
+        return;
+    }
+    while queue.len() >= max_len {
+        if let Some(pos) = queue.iter().position(|t| t.tone != ui::ToastTone::Error) {
+            queue.remove(pos);
+        } else {
+            queue.pop_front();
+        }
+    }
+    queue.push_back(entry);
+}
+
+#[cfg(test)]
+mod toast_tests {
+    use super::*;
+
+    #[test]
+    fn push_toast_bounded_evicts_oldest_non_error_first() {
+        let mut q = std::collections::VecDeque::new();
+        push_toast_bounded(&mut q, ToastEntry { msg: "err1".into(), tone: ui::ToastTone::Error, seq: 1 }, 3);
+        push_toast_bounded(&mut q, ToastEntry { msg: "info2".into(), tone: ui::ToastTone::Info, seq: 2 }, 3);
+        push_toast_bounded(&mut q, ToastEntry { msg: "ok3".into(), tone: ui::ToastTone::Ok, seq: 3 }, 3);
+        push_toast_bounded(&mut q, ToastEntry { msg: "info4".into(), tone: ui::ToastTone::Info, seq: 4 }, 3);
+        let seqs: Vec<u64> = q.iter().map(|t| t.seq).collect();
+        assert_eq!(seqs, vec![1, 3, 4], "unread error toast 1 must survive eviction");
+    }
 }
 
 pub(super) struct BottomOverlays {

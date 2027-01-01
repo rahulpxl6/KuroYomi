@@ -285,11 +285,40 @@ pub fn covers_gen() -> u64 {
     COVERS_GEN.load(Ordering::SeqCst)
 }
 
+/// Per-cover dominant RGB cache (4 bytes per entry, populated once on decode via `theme::cover_accent`).
+static DOMINANT_RGB: LazyLock<RwLock<HashMap<String, Option<u32>>>> = LazyLock::new(RwLock::default);
+
+/// Returns the cached clamped dominant RGB for a cover URL (for `Card Glow` 125° wash).
+pub fn dominant_rgb(url: &str) -> Option<u32> {
+    if url.is_empty() {
+        return None;
+    }
+    DOMINANT_RGB.read().unwrap_or_else(|e| e.into_inner()).get(url).copied().flatten()
+}
+
+/// Clears cached dominant colors alongside disk cover purge.
+fn clear_dominant_rgb() {
+    DOMINANT_RGB.write().unwrap_or_else(|e| e.into_inner()).clear();
+}
+
+fn record_dominant_rgb(url: &str, picture: &Picture) {
+    if url.is_empty() {
+        return;
+    }
+    let color = picture.first().and_then(|img| theme::cover_accent(img, false));
+    let mut map = DOMINANT_RGB.write().unwrap_or_else(|e| e.into_inner());
+    if map.len() >= 4096 && !map.contains_key(url) {
+        map.clear();
+    }
+    map.insert(url.to_string(), color);
+}
+
 pub fn clear_cache() {
     let trash = {
         let _guard = CACHE_GEN_LOCK.write().unwrap_or_else(|e| e.into_inner());
         COVERS_GEN.fetch_add(1, Ordering::SeqCst);
         TOUCHED_DB.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        clear_dominant_rgb();
         let _ = crate::cache_db::with(|c| c.execute("DELETE FROM covers", []));
         CACHE_DIR.get().and_then(|dir| {
             let lp = crate::fs_util::long_path(dir);
@@ -1673,6 +1702,7 @@ impl Covers {
                         let evicted: Vec<Arc<RenderImage>> = if is_icon {
                             cache.update(cx, |c, _| c.insert_icon_at(url_owned, picture, now))
                         } else {
+                            record_dominant_rgb(&url_owned, &picture);
                             cache.update(cx, |c, _| c.insert_cover_at(url_owned, picture, now))
                         };
                         drop_images(cx, None, evicted);
@@ -1778,6 +1808,10 @@ pub fn cover_with_downloads(image: Option<Arc<RenderImage>>, title: &str, w: f32
             Some(image) => d.child(img(image).size_full().object_fit(ObjectFit::Cover)),
             None => d.flex().items_end().map(|d| if w < 64. { d.p_1() } else { d.p_3() }).child(
                 div()
+                    .min_w_0()
+                    .w_full()
+                    .overflow_hidden()
+                    .text_ellipsis()
                     .font_family(crate::fonts::display())
                     .font_weight(FontWeight::EXTRA_BOLD)
                     .text_size(u((w / 8.).clamp(8., 26.)))

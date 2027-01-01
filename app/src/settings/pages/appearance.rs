@@ -272,12 +272,12 @@ impl Settings {
                                 d.hover(|s| s.bg(rgb(theme::danger_wash())).text_color(rgb(theme::danger_text())))
                             })
                             .tooltip(move |_, cx| {
-                                let tip = if armed { "Click again to delete" } else { "Delete custom theme" };
+                                let tip = if armed { ui::confirm_label("delete") } else { "Delete custom theme".to_string() };
                                 cx.new(|_| crate::Tip(tip.into())).into()
                             })
                             .map(|d| {
                                 if armed {
-                                    d.child("Delete?")
+                                    d.child(ui::CONFIRM_COMPACT)
                                 } else {
                                     d.child(
                                         gpui::svg()
@@ -1304,6 +1304,99 @@ impl Settings {
             )
             .when_some(design::last_error(), |d, msg| d.child(warn_line(&msg)));
 
+        let glow_on = !prefs.card_glow_off;
+        let glow_src = if prefs.card_glow_source == "accent" { "accent" } else { "cover" };
+        let glow_mode = match prefs.card_glow_mode.as_str() {
+            "always" => "always",
+            "hover" => "hover",
+            _ => "hybrid",
+        };
+        let glow_pct = if prefs.card_glow_intensity == 0 { 16 } else { prefs.card_glow_intensity.clamp(5, 45) };
+        let glow_toggle = self.toggle_row(
+            "glow-on",
+            "Card glow (125° inner wash)",
+            "Soft diagonal color wash drawn over card surfaces using each cover’s dominant color or your app accent.",
+            glow_on,
+            |p, on| p.card_glow_off = !on,
+        );
+        let glow_source_row = row(
+            "Color source",
+            "Tint cards with each series cover’s dominant color or your active accent.",
+            choice_group(
+                [("cover", "Cover dominant"), ("accent", "App accent")]
+                    .into_iter()
+                    .map(|(val, lbl)| {
+                        let v_str = val.to_string();
+                        choice_item(SharedString::from(format!("glow-src-{val}")), lbl, glow_src == val)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let v = v_str.clone();
+                                this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.card_glow_source = if v == "cover" { String::new() } else { v }));
+                                cx.notify();
+                            }))
+                            .into_any_element()
+                    })
+                    .collect(),
+            ),
+        );
+        let glow_mode_row = row(
+            "Trigger",
+            "Default keeps Continue Reading softly glowing while Library & Updates stay calm until hover.",
+            choice_group(
+                [("hybrid", "CR on · grid hover"), ("always", "Always on"), ("hover", "Hover only")]
+                    .into_iter()
+                    .map(|(val, lbl)| {
+                        let v_str = val.to_string();
+                        choice_item(SharedString::from(format!("glow-mode-{val}")), lbl, glow_mode == val)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let v = v_str.clone();
+                                this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.card_glow_mode = if v == "hybrid" { String::new() } else { v }));
+                                cx.notify();
+                            }))
+                            .into_any_element()
+                    })
+                    .collect(),
+            ),
+        );
+        let store_sl = self.store.clone();
+        let glow_intensity_row = row(
+            "Intensity",
+            "Automatically softened to ~65% on light themes so shadows stay clean.",
+            div()
+                .flex()
+                .items_center()
+                .gap(u(10.))
+                .child(ui::range_slider(
+                    "glow-intensity-slider",
+                    glow_pct as f32,
+                    5.,
+                    45.,
+                    1.,
+                    180.,
+                    move |next, _, cx| {
+                        let pct = next.round().clamp(5., 45.) as u8;
+                        store_sl.update(cx, |s, cx| {
+                            if s.prefs().card_glow_intensity != pct {
+                                s.edit_prefs(cx, |p| p.card_glow_intensity = if pct == 16 { 0 } else { pct });
+                            }
+                        });
+                    },
+                ))
+                .child(
+                    div()
+                        .w(u(34.))
+                        .font_family(fonts::mono())
+                        .text_size(u(12.))
+                        .text_color(rgb(theme::body()))
+                        .child(format!("{glow_pct}%")),
+                ),
+        );
+        let mut glow_rows = vec![self.tracked_row(schema::ids::APP_CARD_GLOW, glow_toggle)];
+        if glow_on {
+            glow_rows.push(glow_source_row);
+            glow_rows.push(glow_mode_row);
+            glow_rows.push(glow_intensity_row);
+        }
+
         vec![
             section("Theme & colors", "", many(vec![
                 self.tracked_row(schema::ids::APP_THEME, theme_picker),
@@ -1312,6 +1405,7 @@ impl Settings {
                 self.tracked_row(schema::ids::APP_CUSTOM_THEME, custom_editor),
             ])),
             section("Design Studio", "Customize presets, surfaces, and live UI styles without restarting.", one(self.tracked_row(schema::ids::APP_DESIGN_STUDIO, design_card))),
+            section("Card glow", "Ambient 125° inner wash on Continue Reading and card grids (mirrored in Library Display Menu).", many(glow_rows)),
             section("KuroYomi Logo Studio", "Mix 12 HD icon designs with 24 Japanese kanji marks — updates sidebar, About, App Lock, and taskbar live.", many(vec![
                 icon_cards,
                 self.tracked_row(schema::ids::APP_LOGO_MODE, mode_row),

@@ -806,7 +806,7 @@ impl Render for MangaView {
                     cx.notify();
                 }))
                 .child(
-                    crate::ui::modal_shell("merge-box", 420.)
+                    crate::ui::modal_shell_frame("merge-box", 420.)
                         .max_h(u(540.))
                         .on_click(|_, _, cx| cx.stop_propagation())
                         .child(crate::ui::modal_header(
@@ -884,7 +884,7 @@ impl Render for MangaView {
                                                     .child(mono(div()).truncate().text_size(u(11.)).text_color(rgb(theme::faint())).child(format!("{src_name} · {ch_n} ch"))),
                                             )
                                             .when(is_match && !armed, |d| d.child(crate::ui::status_pill("Match", crate::ui::StatusTone::Accent)))
-                                            .when(armed, |d| d.child(crate::ui::status_pill("Click to merge", crate::ui::StatusTone::Accent)))
+                                            .when(armed, |d| d.child(crate::ui::status_pill(crate::ui::confirm_label("merge"), crate::ui::StatusTone::Accent)))
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 if this.merge_confirm.as_ref() != Some(&key) {
                                                     this.arm_merge_confirm(key.clone(), cx);

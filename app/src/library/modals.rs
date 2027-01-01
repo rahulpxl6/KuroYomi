@@ -431,9 +431,8 @@ impl Library {
                     cx.notify();
                 }))
                 .child(
-                    crate::ui::modal_shell("dupes-panel", 780.)
+                    crate::ui::modal_shell_frame("dupes-panel", 780.)
                         .max_h(u(680.))
-                        .bg(rgb(theme::bg()))
                         .on_click(|_, _, cx| cx.stop_propagation())
                         .child(
                             div()

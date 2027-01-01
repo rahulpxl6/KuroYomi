@@ -52,6 +52,185 @@ pub const PILL_H: f32 = 44.;
 pub const SWITCH_W: f32 = 36.;
 pub const SWITCH_H: f32 = 20.;
 pub const CONFIRM_FOR: Duration = Duration::from_secs(4);
+pub const CONFIRM_COMPACT: &str = "Confirm?";
+
+/// Formats canonical 2-step confirmation copy (`"Confirm {verb}?"`, `Lab v2` Tab 15 `mod-cf-A`).
+/// Use `CONFIRM_COMPACT` (`"Confirm?"`) only inside tight `≤76px` inline buttons.
+pub fn confirm_label(verb: &str) -> String {
+    let v = verb.trim();
+    if v.is_empty() {
+        CONFIRM_COMPACT.to_string()
+    } else {
+        format!("Confirm {v}?")
+    }
+}
+
+/// Computes the subtle 125° inner card glow diffusion (`Lab v2` Tab 21 `Var B`: ON by default,
+/// cover dominant RGB, `hybrid` = always on Continue Reading / hover on grids, `16%` -> `0%` at `62%`,
+/// softened to ~65% on light themes, zero outer halo).
+pub fn card_glow_bg(
+    cover_rgb: Option<u32>,
+    is_cr: bool,
+    hovered: bool,
+    prefs: &crate::store::Prefs,
+) -> Option<gpui::Background> {
+    if prefs.card_glow_off {
+        return None;
+    }
+    let active = match prefs.card_glow_mode.as_str() {
+        "always" => true,
+        "hover" => hovered,
+        _ => is_cr || hovered, // "" or "hybrid"
+    };
+    if !active {
+        return None;
+    }
+    let color = if prefs.card_glow_source == "accent" {
+        theme::accent()
+    } else {
+        cover_rgb.unwrap_or_else(theme::accent)
+    };
+    let raw_pct = if prefs.card_glow_intensity == 0 {
+        16.0_f32
+    } else {
+        (prefs.card_glow_intensity.clamp(5, 45)) as f32
+    };
+    let eff_pct = if theme::is_light() { raw_pct * 0.65 } else { raw_pct };
+    let alpha = ((eff_pct / 100.0) * 255.0).round().clamp(0.0, 255.0) as u8;
+    Some(gpui::linear_gradient(
+        125.,
+        gpui::linear_color_stop(theme::with_alpha(color, alpha), 0.),
+        gpui::linear_color_stop(theme::with_alpha(color, 0), 0.62),
+    ))
+}
+
+fn snap_slider_value(t: f32, min: f32, max: f32, step: f32) -> f32 {
+    if !max.is_finite() || !min.is_finite() || max <= min {
+        return min;
+    }
+    let raw = min + (max - min) * t.clamp(0., 1.);
+    if step > 0.0 && step.is_finite() {
+        (((raw - min) / step).round() * step + min).clamp(min, max)
+    } else {
+        raw.clamp(min, max)
+    }
+}
+
+/// Reusable continuous drag-and-click slider (`Lab v2` Tab 13 `Var C`).
+/// Tracks active drag globally via `DispatchPhase::Capture` so releasing outside the track never sticks.
+pub fn range_slider(
+    id: impl Into<ElementId>,
+    value: f32,
+    min: f32,
+    max: f32,
+    step: f32,
+    width_px: f32,
+    on_change: impl Fn(f32, &mut gpui::Window, &mut gpui::App) + 'static,
+) -> Stateful<Div> {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    thread_local! {
+        static ACTIVE_SLIDER: RefCell<Option<u64>> = const { RefCell::new(None) };
+    }
+    let el_id: ElementId = id.into();
+    let token = {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        el_id.hash(&mut h);
+        h.finish()
+    };
+    let frac = if max > min { ((value - min) / (max - min)).clamp(0., 1.) } else { 0. };
+    type SliderCb = Rc<dyn Fn(f32, &mut gpui::Window, &mut gpui::App)>;
+    let cb: SliderCb = Rc::new(on_change);
+    let r = design::resolved();
+    let knob_border = control_border_color(&r);
+    let hit = gpui::canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let update_from = move |pos: gpui::Point<gpui::Pixels>, w: &mut gpui::Window, cx: &mut gpui::App, cb: &SliderCb| {
+                let bw = f32::from(bounds.size.width).max(1.);
+                let t = ((f32::from(pos.x) - f32::from(bounds.origin.x)) / bw).clamp(0., 1.);
+                let next = snap_slider_value(t, min, max, step);
+                cb(next, w, cx);
+            };
+            let cb_down = cb.clone();
+            window.on_mouse_event(move |ev: &gpui::MouseDownEvent, phase, w, cx| {
+                if phase == gpui::DispatchPhase::Capture && ev.button == gpui::MouseButton::Left && bounds.contains(&ev.position) {
+                    ACTIVE_SLIDER.with(|s| *s.borrow_mut() = Some(token));
+                    cx.stop_propagation();
+                    update_from(ev.position, w, cx, &cb_down);
+                }
+            });
+            let cb_move = cb.clone();
+            window.on_mouse_event(move |ev: &gpui::MouseMoveEvent, phase, w, cx| {
+                if phase == gpui::DispatchPhase::Capture {
+                    let active = ACTIVE_SLIDER.with(|s| *s.borrow() == Some(token));
+                    if !active {
+                        return;
+                    }
+                    if ev.pressed_button == Some(gpui::MouseButton::Left) {
+                        cx.stop_propagation();
+                        update_from(ev.position, w, cx, &cb_move);
+                    } else {
+                        ACTIVE_SLIDER.with(|s| *s.borrow_mut() = None);
+                    }
+                }
+            });
+            window.on_mouse_event(move |ev: &gpui::MouseUpEvent, phase, _, cx| {
+                if phase == gpui::DispatchPhase::Capture && ev.button == gpui::MouseButton::Left {
+                    let was_active = ACTIVE_SLIDER.with(|s| {
+                        let mut b = s.borrow_mut();
+                        if *b == Some(token) { *b = None; true } else { false }
+                    });
+                    if was_active {
+                        cx.stop_propagation();
+                    }
+                }
+            });
+        },
+    )
+    .absolute()
+    .inset_0();
+    div()
+        .id(el_id)
+        .relative()
+        .w(u(width_px))
+        .h(u(24.))
+        .flex()
+        .items_center()
+        .cursor_pointer()
+        .child(
+            div()
+                .w_full()
+                .h(u(4.))
+                .rounded_full()
+                .bg(theme::with_alpha(theme::text(), 0x24))
+                .child(
+                    div()
+                        .h_full()
+                        .w(gpui::relative(frac))
+                        .rounded_full()
+                        .bg(rgb(theme::accent())),
+                ),
+        )
+        .child(
+            div()
+                .absolute()
+                .left(gpui::relative(frac))
+                .ml(u(-7.))
+                .size(u(14.))
+                .rounded_full()
+                .bg(rgb(theme::surface()))
+                .border_1()
+                .border_color(knob_border)
+                .shadow_sm()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(div().size(u(6.)).rounded_full().bg(rgb(theme::accent()))),
+        )
+        .child(hit)
+}
 
 /// Explicit interactive state supported by core primitives.
 #[allow(dead_code)] // Full state matrix consumed in L5.1.3b and L7.1.6 focus rings.
@@ -1829,19 +2008,34 @@ pub fn kbd(label: impl Into<SharedString>) -> Div {
         .child(div().min_w_0().truncate().child(label.into()))
 }
 
-/// Shared tooltip surface (deduplicates `main.rs` and `sidebar.rs` `Tip`).
+/// Shared tooltip surface capped at `320px` with wrapping (`Lab v2` Tab 20 `prm-tip-A`).
 pub fn tooltip_box(label: impl Into<SharedString>) -> Div {
+    tooltip_box_opt_kbd(label, None)
+}
+
+/// Shared tooltip surface with optional trailing shortcut keycap (`Lab v2` Tab 20 `prm-tip-A`).
+#[allow(dead_code)] // Consumed progressively across V2-B..V2-H shortcut tooltips.
+pub fn tooltip_box_kbd(label: impl Into<SharedString>, key: &'static str) -> Div {
+    tooltip_box_opt_kbd(label, Some(key))
+}
+
+fn tooltip_box_opt_kbd(label: impl Into<SharedString>, key: Option<&'static str>) -> Div {
     let r = design::resolved();
     apply_overlay_rim_stateful(
         div()
+            .max_w(u(320.))
             .px(u(8.))
-            .py(u(4.))
+            .py(u(5.))
             .rounded(u(r.radii.btn))
             .bg(rgb(theme::surface()))
             .shadow_md()
+            .flex()
+            .items_center()
+            .gap(u(8.))
             .text_size(u(12.))
             .text_color(rgb(theme::text()))
-            .child(label.into()),
+            .child(div().min_w_0().child(label.into()))
+            .when_some(key.filter(|k| !k.is_empty()), |d, k| d.child(kbd(k))),
         &r,
     )
     .when(r.edge_style == EdgeStyle::TopSpecular, |d| {
@@ -1869,6 +2063,34 @@ pub fn modal_backdrop(id: impl Into<ElementId>) -> Stateful<Div> {
 /// Returns the right-edge scroll gutter (`14px`) only when content actually overflows (`D5 #14 Var B`).
 pub(crate) fn dynamic_scroll_gutter(max_y: f32) -> f32 {
     if max_y > 0.5 { 14. } else { 0. }
+}
+
+/// Non-scrolling modal frame (`Lab v2` Tab 15 `Var A`) so modals with inner scrolled lists keep
+/// pinned headers and footers without nested `overflow_y_scroll()`.
+pub fn modal_shell_frame(id: impl Into<ElementId>, width_px: f32) -> Stateful<Div> {
+    let r = design::resolved();
+    let (rad, pad, gap) = match r.families.modals {
+        Variant::Current => (if r.radius_scale == 0.0 { 0.0 } else { 14. * r.radius_scale }, 22., 12.),
+        Variant::C => (r.radii.ctrl, 16., 10.),
+        Variant::A | Variant::B | Variant::D => (r.radii.card, 20., 12.),
+    };
+    apply_overlay_rim_stateful(
+        div()
+            .id(id)
+            .w(u(width_px))
+            .max_w_full()
+            .max_h_full()
+            .overflow_hidden()
+            .p(u(pad))
+            .rounded(u(rad))
+            .bg(rgb(theme::surface()))
+            .shadow_lg()
+            .occlude()
+            .flex()
+            .flex_col()
+            .gap(u(gap)),
+        &r,
+    )
 }
 
 /// Cohesive modal container adapting cleanly across `#16 Current/A/B/C/D`.
@@ -2677,5 +2899,35 @@ mod tests {
         // Dark wash button with light foreground must brighten on hover (not darken).
         assert!(theme::luminance(hover_solid(0x24163A, 0xB983FF)) > theme::luminance(0x24163A));
         assert!(theme::luminance(hover_solid(0xF7DFD9, 0x9B230F)) < theme::luminance(0xF7DFD9));
+    }
+
+    #[test]
+    fn confirm_label_and_slider_snap_and_card_glow_modes() {
+        assert_eq!(confirm_label("delete"), "Confirm delete?");
+        assert_eq!(confirm_label("  remove "), "Confirm remove?");
+        assert_eq!(confirm_label(""), CONFIRM_COMPACT);
+
+        assert_eq!(snap_slider_value(0.0, 5., 45., 1.), 5.);
+        assert_eq!(snap_slider_value(1.0, 5., 45., 1.), 45.);
+        assert_eq!(snap_slider_value(0.275, 5., 45., 1.), 16.);
+        assert_eq!(snap_slider_value(2.0, 5., 45., 1.), 45.);
+
+        let mut p = crate::store::Prefs::default();
+        assert!(card_glow_bg(Some(0x8B5CF6), true, false, &p).is_some(), "hybrid ON for CR at rest");
+        assert!(card_glow_bg(Some(0x8B5CF6), false, false, &p).is_none(), "hybrid OFF for grid at rest");
+        assert!(card_glow_bg(Some(0x8B5CF6), false, true, &p).is_some(), "hybrid ON for grid on hover");
+
+        p.card_glow_mode = "always".into();
+        assert!(card_glow_bg(Some(0x8B5CF6), false, false, &p).is_some());
+
+        p.card_glow_mode = "hover".into();
+        assert!(card_glow_bg(Some(0x8B5CF6), true, false, &p).is_none());
+        assert!(card_glow_bg(Some(0x8B5CF6), true, true, &p).is_some());
+
+        p.card_glow_off = true;
+        assert!(card_glow_bg(Some(0x8B5CF6), true, true, &p).is_none());
+
+        let _ = tooltip_box_kbd("Toggle panel", "Ctrl K");
+        let _ = modal_shell_frame("t-frame", 480.);
     }
 }

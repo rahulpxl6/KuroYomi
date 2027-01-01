@@ -484,15 +484,17 @@ impl Library {
             .min_h_0()
             .child(
                 div()
+                    .pr(u(20.))
                     .text_size(u(12.5))
                     .text_color(rgb(theme::muted()))
                     .child("Paste series URLs or titles (one per line or semicolon-separated). Cached entries restore instantly, matching source URLs fetch full metadata & chapters, and titles search your installed extensions."),
             )
             .when_some(self.panels.batch_input.clone(), |d, input| {
-                d.child(div().w_full().child(input))
+                d.child(div().w_full().pr(u(20.)).child(input))
             })
             .child(
                 div()
+                    .pr(u(20.))
                     .flex()
                     .items_center()
                     .gap(u(8.))
@@ -518,7 +520,7 @@ impl Library {
                     }))),
             )
             .when(!self.panels.batch_status.is_empty(), |d| {
-                d.child(div().text_size(u(12.5)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(theme::accent_text())).child(self.panels.batch_status.clone()))
+                d.child(div().pr(u(20.)).text_size(u(12.5)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(theme::accent_text())).child(self.panels.batch_status.clone()))
             })
             .child(
                 div()
@@ -715,7 +717,7 @@ impl Library {
             let cb = if self.panels.by_count { b.2.len() } else { 0 };
             cb.cmp(&ca).then_with(|| crate::chapter_num::natural_cmp(&a.0, &b.0))
         });
-        div().flex_1().flex().flex_col().gap(u(12.)).min_h_0().child(div().flex().gap(u(8.))
+        div().flex_1().flex().flex_col().gap(u(12.)).min_h_0().child(div().pr(u(20.)).flex().gap(u(8.))
             .child(crate::ui::filter_chip_compact("missing", "Missing only", self.panels.missing).on_click(cx.listener(|this, _, _, cx| {
                 this.panels.missing = !this.panels.missing;
                 cx.notify();

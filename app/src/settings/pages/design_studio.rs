@@ -3824,6 +3824,69 @@ impl Settings {
             ));
         }
 
+        // Dedicated Titlebar Customization section (`Lab v2` Tab 8: Option 2 default; Options 1 & 3 selectable here).
+        let mut tb_rows: Vec<gpui::Div> = Vec::new();
+        if override_matches_query("titlebar_layout", "Titlebar layout", "titlebar header left only center path breadcrumb option chrome", &q) {
+            let is_c = spec.overrides.titlebar_layout != def_ov.titlebar_layout;
+            let reset_s = { let mut s = spec.clone(); s.overrides.titlebar_layout = def_ov.titlebar_layout; s };
+            tb_rows.push(labelled_row(
+                label(
+                    "Titlebar layout",
+                    "Default keeps only KuroYomi left with an open drag center. Switch to show the current path centered or center the app name.",
+                ),
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(u(6.))
+                    .child(choice_group(
+                        design::TitlebarLayout::ALL
+                            .into_iter()
+                            .map(|v| {
+                                let next = { let mut s = spec.clone(); s.overrides.titlebar_layout = v; s };
+                                choice_item(SharedString::from(format!("ds-tb-{}", v.label())), v.label(), spec.overrides.titlebar_layout == v)
+                                    .on_click(cx.listener(move |this, _, _, cx| this.apply_design_spec(next.clone(), false, cx)))
+                                    .into_any_element()
+                            })
+                            .collect(),
+                    ))
+                    .when(is_c, |d| {
+                        d.child(ui::action_button_compact("ds-rst-tb-layout", "Reset item", ButtonTone::Secondary).on_click(cx.listener(move |this, _, _, cx| this.apply_design_spec(reset_s.clone(), false, cx))))
+                    }),
+            ));
+        }
+        if override_matches_query("show_titlebar_logo", "Show 玄 logo in titlebar", "titlebar kanji mark icon emblem logo hide show", &q) {
+            let is_c = spec.overrides.show_titlebar_logo != def_ov.show_titlebar_logo;
+            let next_val = !spec.overrides.show_titlebar_logo;
+            let next_s = { let mut s = spec.clone(); s.overrides.show_titlebar_logo = next_val; s };
+            let reset_s = { let mut s = spec.clone(); s.overrides.show_titlebar_logo = def_ov.show_titlebar_logo; s };
+            tb_rows.push(labelled_row(
+                label(
+                    "Show 玄 logo in titlebar",
+                    "Off by default for a clean text-only window bar. Hidden automatically when App Lock Privacy mode is active.",
+                ),
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(u(6.))
+                    .when(is_c, |d| {
+                        d.child(ui::action_button_compact("ds-rst-tb-logo", "Reset item", ButtonTone::Secondary).on_click(cx.listener(move |this, _, _, cx| this.apply_design_spec(reset_s.clone(), false, cx))))
+                    })
+                    .child(
+                        ui::toggle_switch("ds-ov-tb-logo", spec.overrides.show_titlebar_logo, None)
+                            .on_click(cx.listener(move |this, _, _, cx| this.apply_design_spec(next_s.clone(), false, cx))),
+                    ),
+            ));
+        }
+        if !tb_rows.is_empty() {
+            matched_any = true;
+            out.push(section(
+                "Titlebar customization",
+                "Choose between the 3 logo-free titlebar layouts (Options 1–3) or restore the 玄 mark.",
+                self.tracked_row(schema::ids::APP_DESIGN_TITLEBAR, many(tb_rows)),
+            ));
+        }
+
         // Quarantined upcoming families & options: never present dead controls as live switches.
         let upcoming_families: Vec<Family> = Family::ALL
             .into_iter()

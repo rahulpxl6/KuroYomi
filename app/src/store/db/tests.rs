@@ -129,6 +129,10 @@ use std::collections::BTreeMap;
                 default_category: Some(2),
                 hidden_categories: vec![2],
                 show_source_badge: true,
+                card_glow_off: true,
+                card_glow_source: "accent".into(),
+                card_glow_mode: "hover".into(),
+                card_glow_intensity: 28,
                 history_list: true,
                 reader_bg: "auto".into(),
                 reader_scale: "width".into(),
@@ -441,6 +445,10 @@ use std::collections::BTreeMap;
         expected.prefs.default_category = None;
         expected.prefs.hidden_categories.clear();
         expected.prefs.show_source_badge = false;
+        expected.prefs.card_glow_off = false;
+        expected.prefs.card_glow_source.clear();
+        expected.prefs.card_glow_mode.clear();
+        expected.prefs.card_glow_intensity = 0;
         expected.prefs.history_list = false;
         expected.prefs.reader_bg.clear();
         expected.prefs.reader_scale.clear();

@@ -519,6 +519,35 @@ pub enum SidebarActiveBorder {
     SoftAccentRim,
 }
 
+/// Titlebar text & path alignment (`Lab v2` Tab 8 `Option 2` default; `Options 1 & 3` in Design Studio).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum TitlebarLayout {
+    /// Option 2 (default): app name left only, full empty drag center.
+    #[default]
+    LeftOnly,
+    /// Option 1: app name left + live path/location centered.
+    LeftCrumb,
+    /// Option 3: app name centered only.
+    CenterOnly,
+}
+
+impl TitlebarLayout {
+    pub const ALL: [TitlebarLayout; 3] = [
+        TitlebarLayout::LeftOnly,
+        TitlebarLayout::LeftCrumb,
+        TitlebarLayout::CenterOnly,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::LeftOnly => "App name left only",
+            Self::LeftCrumb => "Left + path center",
+            Self::CenterOnly => "App name center only",
+        }
+    }
+}
+
 /// Fine-grained customization overrides layered over the 22 family variants.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -527,6 +556,8 @@ pub struct DesignOverrides {
     pub hero_cta_shape: HeroCtaShape,
     pub badge_shape: BadgeShape,
     pub sidebar_counter_style: SidebarCounterStyle,
+    pub titlebar_layout: TitlebarLayout,
+    pub show_titlebar_logo: bool,
     pub genre_exclude_strikethrough: bool,
     pub use_dial_picker: bool,
     pub density: Density,
@@ -544,6 +575,8 @@ impl Default for DesignOverrides {
             hero_cta_shape: HeroCtaShape::Crisp6px,
             badge_shape: BadgeShape::Crisp4px,
             sidebar_counter_style: SidebarCounterStyle::QuietWash,
+            titlebar_layout: TitlebarLayout::LeftOnly,
+            show_titlebar_logo: false,
             genre_exclude_strikethrough: true,
             use_dial_picker: false,
             density: Density::Comfortable,
@@ -565,6 +598,8 @@ impl DesignOverrides {
         n += usize::from(self.hero_cta_shape != def.hero_cta_shape);
         n += usize::from(self.badge_shape != def.badge_shape);
         n += usize::from(self.sidebar_counter_style != def.sidebar_counter_style);
+        n += usize::from(self.titlebar_layout != def.titlebar_layout);
+        n += usize::from(self.show_titlebar_logo != def.show_titlebar_logo);
         n += usize::from(self.genre_exclude_strikethrough != def.genre_exclude_strikethrough);
         n += usize::from(self.use_dial_picker != def.use_dial_picker);
         n += usize::from(self.density != def.density);
@@ -615,6 +650,8 @@ impl DesignSpec {
             && self.overrides.hero_cta_shape == other.overrides.hero_cta_shape
             && self.overrides.badge_shape == other.overrides.badge_shape
             && self.overrides.sidebar_counter_style == other.overrides.sidebar_counter_style
+            && self.overrides.titlebar_layout == other.overrides.titlebar_layout
+            && self.overrides.show_titlebar_logo == other.overrides.show_titlebar_logo
             && self.overrides.genre_exclude_strikethrough
                 == other.overrides.genre_exclude_strikethrough
             && self.overrides.use_dial_picker == other.overrides.use_dial_picker
@@ -839,6 +876,8 @@ impl DesignSpec {
             sidebar_width_wide,
             sidebar_width_rail: SIDEBAR_RAIL_WIDTH,
             titlebar_height_px,
+            titlebar_layout: self.overrides.titlebar_layout,
+            show_titlebar_logo: self.overrides.show_titlebar_logo,
             scrollbar_idle_px,
             scrollbar_hover_px: 8.0,
             min_text_contrast: MIN_TEXT_CONTRAST,
@@ -900,6 +939,8 @@ pub struct ResolvedDesign {
     pub sidebar_width_wide: f32,
     pub sidebar_width_rail: f32,
     pub titlebar_height_px: f32,
+    pub titlebar_layout: TitlebarLayout,
+    pub show_titlebar_logo: bool,
     pub scrollbar_idle_px: f32,
     pub scrollbar_hover_px: f32,
     pub min_text_contrast: f32,
@@ -1762,6 +1803,8 @@ fn friendly_field_name(key: &str) -> &'static str {
         "hero_cta_shape" => "hero button shape",
         "badge_shape" => "badge shape",
         "sidebar_counter_style" => "sidebar counter style",
+        "titlebar_layout" => "titlebar layout",
+        "show_titlebar_logo" => "titlebar logo",
         "genre_exclude_strikethrough" => "excluded genre strikethrough",
         "use_dial_picker" => "dial picker",
         "density" => "spacing density",
@@ -1954,6 +1997,8 @@ pub fn from_json_lenient(json: &str) -> Result<(DesignSpec, Vec<String>), String
                             | "hero_cta_shape"
                             | "badge_shape"
                             | "sidebar_counter_style"
+                            | "titlebar_layout"
+                            | "show_titlebar_logo"
                             | "genre_exclude_strikethrough"
                             | "use_dial_picker"
                             | "density"
@@ -1982,6 +2027,18 @@ pub fn from_json_lenient(json: &str) -> Result<(DesignSpec, Vec<String>), String
                     ov_obj,
                     "sidebar_counter_style",
                     def.sidebar_counter_style,
+                    &mut warnings,
+                );
+                spec.overrides.titlebar_layout = parse_enum_field(
+                    ov_obj,
+                    "titlebar_layout",
+                    def.titlebar_layout,
+                    &mut warnings,
+                );
+                spec.overrides.show_titlebar_logo = parse_bool_field(
+                    ov_obj,
+                    "show_titlebar_logo",
+                    def.show_titlebar_logo,
                     &mut warnings,
                 );
                 spec.overrides.genre_exclude_strikethrough = parse_bool_field(
@@ -2041,6 +2098,8 @@ mod tests {
         assert_eq!(spec.version, SCHEMA_VERSION);
         assert_eq!(spec.preset_id, DEFAULT_PRESET_ID);
         assert_eq!(spec.edge_style, EdgeStyle::PureWash);
+        assert_eq!(spec.overrides.titlebar_layout, TitlebarLayout::LeftOnly);
+        assert!(!spec.overrides.show_titlebar_logo);
         assert_eq!(spec.customized_count(), 0);
         assert_eq!(spec.families.sidebar, Variant::B);
         assert_eq!(spec.families.toggles, Variant::A);
@@ -2105,6 +2164,8 @@ mod tests {
             hero_cta_shape: HeroCtaShape::FullPill,
             badge_shape: BadgeShape::FullPill,
             sidebar_counter_style: SidebarCounterStyle::QuietWash,
+            titlebar_layout: TitlebarLayout::LeftCrumb,
+            show_titlebar_logo: true,
             genre_exclude_strikethrough: false,
             use_dial_picker: true,
             density: Density::Compact,

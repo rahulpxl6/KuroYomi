@@ -511,7 +511,7 @@ impl Root {
             pending_lock_focus: start_locked,
             stealth_chrome_applied: Some(start_locked && !design::resolved().lock_show_brand),
             legacy_data_notice: LEGACY_FALLBACK_NOTE.get().cloned(),
-            toast: None,
+            toasts: std::collections::VecDeque::new(),
             toast_seq: 0,
             clearing_cookies: false,
             host_handle,

@@ -85,16 +85,12 @@ fn bar(subtitle: Option<&str>, stealth: bool, window: &Window) -> Stateful<Div> 
     let linux = !cfg!(windows);
     let maximized = window.is_maximized();
     let r = design::resolved();
-    let show_mark = !stealth
-        && matches!(
-            r.families.chrome,
-            design::Variant::A | design::Variant::B | design::Variant::C | design::Variant::D
-        );
+    let show_mark = !stealth && r.show_titlebar_logo;
     let flush = r.families.chrome == design::Variant::B;
-    let center_title = r.families.chrome == design::Variant::C;
-    let center_crumb = r.families.chrome == design::Variant::D;
+    let layout = r.titlebar_layout;
     let crumb = (!stealth).then(|| subtitle.filter(|s| !s.is_empty())).flatten();
     let height = bar_height_px();
+    let app_label = if flush { crate::ui::APP_NAME_UPPER } else { crate::ui::APP_NAME };
     let mark = || {
         div()
             .flex_none()
@@ -124,53 +120,60 @@ fn bar(subtitle: Option<&str>, stealth: bool, window: &Window) -> Stateful<Div> 
     let mut centered_overlay: Option<Div> = None;
     if stealth {
         drag = drag.child(div().flex_none().text_color(rgb(theme::faint())).child("Locked"));
-    } else if center_title {
-        drag = drag.child(div().flex_none().flex().items_center().child(mark()));
-        centered_overlay = Some(
-            div()
-                .max_w(px(260.))
-                .truncate()
-                .font_family(fonts::sans())
-                .text_size(px(11.5))
-                .text_color(rgb(theme::muted()))
-                .child(crate::ui::APP_NAME),
-        );
-    } else if center_crumb {
-        drag = drag.child(
-            div()
-                .flex_none()
-                .flex()
-                .items_center()
-                .gap(px(7.))
-                .child(mark())
-                .child(div().flex_none().child(crate::ui::APP_NAME)),
-        );
-        if let Some(sub) = crumb {
-            centered_overlay = Some(
-                div()
-                    .max_w(px(420.))
-                    .truncate()
-                    .font_family(fonts::sans())
-                    .text_size(px(11.5))
-                    .text_color(rgb(theme::body()))
-                    .child(sub.to_string()),
-            );
-        }
     } else {
-        drag = drag
-            .when(show_mark, |d| d.child(mark()))
-            .child(
-                div()
-                    .flex_none()
-                    .when(flush, |d| d.font_weight(FontWeight::SEMIBOLD).text_color(rgb(theme::body())))
-                    .child(if flush { crate::ui::APP_NAME_UPPER } else { crate::ui::APP_NAME }),
-            )
-            .when(!flush, |d| {
-                d.when_some(crumb, |d, sub| {
-                    d.child(div().flex_none().text_color(rgb(theme::faint())).child("/"))
-                        .child(div().min_w_0().truncate().text_color(rgb(theme::body())).child(sub.to_string()))
-                })
-            });
+        match layout {
+            design::TitlebarLayout::LeftOnly => {
+                // Option 2 (default): minimal text-only app name left with full empty drag center.
+                drag = drag
+                    .when(show_mark, |d| d.child(mark()))
+                    .child(
+                        div()
+                            .flex_none()
+                            .font_weight(if flush { FontWeight::SEMIBOLD } else { FontWeight::BOLD })
+                            .text_color(rgb(if flush { theme::body() } else { theme::text() }))
+                            .child(app_label),
+                    );
+            }
+            design::TitlebarLayout::LeftCrumb => {
+                // Option 1: app name left + live path/location centered.
+                drag = drag
+                    .when(show_mark, |d| d.child(mark()))
+                    .child(
+                        div()
+                            .flex_none()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(theme::body()))
+                            .child(app_label),
+                    );
+                if let Some(sub) = crumb {
+                    centered_overlay = Some(
+                        div()
+                            .max_w(px(420.))
+                            .truncate()
+                            .font_family(fonts::sans())
+                            .text_size(px(11.5))
+                            .text_color(rgb(theme::muted()))
+                            .child(sub.to_string()),
+                    );
+                }
+            }
+            design::TitlebarLayout::CenterOnly => {
+                // Option 3: empty left (or optional logo only) + app name centered.
+                if show_mark {
+                    drag = drag.child(mark());
+                }
+                centered_overlay = Some(
+                    div()
+                        .max_w(px(260.))
+                        .truncate()
+                        .font_family(fonts::sans())
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(px(11.5))
+                        .text_color(rgb(theme::text()))
+                        .child(app_label),
+                );
+            }
+        }
     }
     if linux {
         drag = drag
@@ -203,6 +206,7 @@ fn bar(subtitle: Option<&str>, stealth: bool, window: &Window) -> Stateful<Div> 
                     .flex()
                     .items_center()
                     .justify_center()
+                    .window_control_area(WindowControlArea::Drag)
                     .child(center),
             )
         })

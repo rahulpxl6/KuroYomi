@@ -859,7 +859,7 @@ impl Library {
                     this.errors_dirty = true;
                     cx.notify();
                 })))))
-            .when(empty, |d| d.child(div().text_size(u(13.)).text_color(rgb(theme::muted())).child(if busy { "Checking for updates…" } else { "No errors to show." })))
+            .when(empty, |d| d.child(div().pr(u(20.)).text_size(u(13.)).text_color(rgb(theme::muted())).child(if busy { "Checking for updates…" } else { "No errors to show." })))
             .when(!empty, |d| {
                 d.child(
                     div()

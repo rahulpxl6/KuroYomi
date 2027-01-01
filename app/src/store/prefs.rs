@@ -274,6 +274,18 @@ pub struct Prefs {
     /// Show compact source badges on Library covers.
     #[serde(default)]
     pub show_source_badge: bool,
+    /// Disable subtle 125° inner card glow diffusion (`Lab v2` Tab 21 Var B: ON by default).
+    #[serde(default)]
+    pub card_glow_off: bool,
+    /// Card glow color source: "" = cover dominant color, "accent" = app accent.
+    #[serde(default)]
+    pub card_glow_source: String,
+    /// Card glow trigger mode: "" = hybrid (always on Continue Reading, hover on grids), "always", "hover".
+    #[serde(default)]
+    pub card_glow_mode: String,
+    /// Card glow opacity percentage: 0 = default 16% (otherwise clamped 5..=45).
+    #[serde(default)]
+    pub card_glow_intensity: u8,
     /// Show History as a date-grouped list instead of a cover grid.
     #[serde(default)]
     pub history_list: bool,

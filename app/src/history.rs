@@ -1602,7 +1602,7 @@ impl Render for History {
                     crate::ui::confirm_button(
                         "clear-history",
                         if self.selecting { "Delete selected" } else { "Clear all" },
-                        if self.selecting { "Confirm delete" } else { "Confirm clear" },
+                        if self.selecting { crate::ui::confirm_label("delete") } else { crate::ui::confirm_label("clear") },
                         confirming,
                     )
                     .on_click(cx.listener(|this, _, _, cx| {

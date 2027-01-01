@@ -67,7 +67,7 @@ impl Root {
                     cx.notify();
                 }))
                 .child(
-                    ui::modal_shell("shortcuts-box", 520.)
+                    ui::modal_shell_frame("shortcuts-box", 520.)
                         .on_click(|_, _, cx| cx.stop_propagation())
                         .child(ui::modal_header(
                             "Keyboard shortcuts",
