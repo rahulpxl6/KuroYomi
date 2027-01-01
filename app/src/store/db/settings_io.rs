@@ -178,6 +178,7 @@ pub(super) fn settings_inner(d: &Data, encrypt: bool, preserved: Option<&HashMap
             ("design_presets_json", text(&p.design_presets_json)),
             ("pure_black", flag(p.pure_black)),
             ("relative_timestamps", flag(p.relative_timestamps)),
+            ("absolute_timestamps", flag(p.absolute_timestamps)),
             ("date_format", text(&p.date_format)),
             ("custom_user_agent", text(&p.custom_user_agent)),
             ("auto_delete_on_manual_mark", flag(p.auto_delete_on_manual_mark)),
@@ -494,6 +495,7 @@ pub(super) fn apply_settings(
     p.design_presets_json = txt("design_presets_json", &p.design_presets_json);
     p.pure_black = on("pure_black", p.pure_black);
     p.relative_timestamps = on("relative_timestamps", p.relative_timestamps);
+    p.absolute_timestamps = on("absolute_timestamps", p.absolute_timestamps);
     p.date_format = txt("date_format", &p.date_format);
     p.custom_user_agent = txt("custom_user_agent", &p.custom_user_agent);
     p.auto_delete_on_manual_mark = on("auto_delete_on_manual_mark", p.auto_delete_on_manual_mark);

@@ -1,18 +1,18 @@
 //! Recently read series grouped by date, with inline search, grid/list layout, and safe clear confirmation.
 
 use crate::browse::OpenManga;
-use crate::covers::{CARD_H, CARD_W, Covers, Fetch, cover, grid};
+use crate::covers::{CARD_H, CARD_W, Covers, Fetch, cover};
 use crate::images::ImageCache;
 use crate::input::{InputEvent, TextInput};
 use crate::library::Resume;
 use crate::registry::Registry;
 use crate::segmented::Segmented;
-use crate::store::{Series, Store, ago, now_ms};
+use crate::store::{Series, Store, now_ms};
 use crate::{theme, u};
 use gpui::{
     AnyElement, AppContext, Context, Entity, EventEmitter, FontWeight, InteractiveElement, IntoElement,
     ListAlignment, ListState, MouseButton, MouseDownEvent, ParentElement, Render,
-    StatefulInteractiveElement, Styled, StyledImage, Subscription, Window, div, list, prelude::FluentBuilder, relative, rgb,
+    StatefulInteractiveElement, Styled, Subscription, Window, div, list, prelude::FluentBuilder, rgb,
 };
 use std::sync::Arc;
 use std::collections::HashSet;
@@ -21,7 +21,11 @@ use crate::ui::CONFIRM_FOR;
 use std::time::Instant;
 
 const PAD: f32 = crate::ui::PAGE_PAD;
-const GAP: f32 = 24.;
+const GAP: f32 = 16.;
+const PANO_GAP: f32 = 12.;
+const PANO_CARD_H: f32 = 106.;
+const TIMELINE_CARD_H: f32 = 78.;
+const TIMELINE_GAP: f32 = 10.;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Item {
@@ -46,31 +50,43 @@ impl Filters {
     }
 }
 
-fn row_height_estimate(effective_list: bool, pano: bool, card_w: f32, r: &design::ResolvedDesign) -> f32 {
+fn row_height_estimate(effective_list: bool, pano: bool, timeline: bool, narrow_list: bool, card_w: f32, r: &design::ResolvedDesign) -> f32 {
     let framed = matches!(r.families.cards, design::Variant::B | design::Variant::D);
     let scrim = r.families.cards == design::Variant::C;
-    if effective_list {
-        let base = if r.row_card_style { 84. } else { 76. };
-        (base * r.density_pad_scale.max(0.85)).round()
+    if timeline {
+        TIMELINE_CARD_H + TIMELINE_GAP
+    } else if effective_list {
+        if narrow_list {
+            86.
+        } else if r.row_card_style {
+            74.
+        } else {
+            68.
+        }
     } else if pano {
-        (card_w * 0.56).clamp(118., 190.) + GAP
+        PANO_CARD_H + PANO_GAP
     } else {
         let pad = if framed { (6. * r.density_pad_scale).round() } else { 0. };
         let cover_w = ui::series_card_cover_w(card_w, r);
         let footer = if scrim {
             2. * pad
         } else if framed {
-            2. * pad + 78.
+            2. * pad + 82.
         } else {
-            86.
+            88.
         };
         cover_w * CARD_H / CARD_W + footer + GAP
     }
 }
 
+fn page_label(page: usize, pages: usize) -> Option<String> {
+    (pages > 0).then(|| format!("Page {}/{}", page + 1, pages))
+}
+
+#[cfg(test)]
 fn format_when_cell(page: usize, pages: usize, when: &str) -> String {
     if pages > 0 {
-        format!("p.{}/{} • {when}", page + 1, pages)
+        format!("Page {}/{} • {when}", page + 1, pages)
     } else {
         when.to_string()
     }
@@ -299,48 +315,125 @@ impl History {
         cx.notify();
     }
 
-    fn tools(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn tools(&mut self, total: usize, cx: &mut Context<Self>) -> AnyElement {
+        let narrow = self.content_w < 700.;
         let filters = [
-            ("In-progress series", self.filters.manga),
+            ("In-progress", self.filters.manga),
             ("Unread pages", self.filters.chapter),
             ("Not in library", self.filters.outside),
         ];
-        div().px(u(PAD)).pb(u(12.)).flex().flex_wrap().gap(u(6.)).items_center()
-            .children(filters.into_iter().enumerate().map(|(i, (label, on))| {
-                ui::filter_chip(label, label, on).on_click(cx.listener(move |this, _, _, cx| {
-                    match i {
-                        0 => this.filters.manga = !on,
-                        1 => this.filters.chapter = !on,
-                        _ => this.filters.outside = !on,
-                    }
-                    cx.notify();
-                }))
-            }))
-            .when(self.selecting, |d| {
-                let n_sel = self.selected.len();
-                d.child(div().w(u(6.)))
-                    .child(ui::status_pill(format!("{n_sel} selected"), if n_sel > 0 { ui::StatusTone::Accent } else { ui::StatusTone::Neutral }))
-                    .child(crate::ui::action_button_compact("hist-all", "Select shown", crate::ui::ButtonTone::Secondary)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.selected = this.shown.iter().copied().collect();
-                            this.confirm_clear = None;
-                            this.confirm_task = None;
-                            cx.notify();
-                        })))
-                    .child(crate::ui::action_button_compact("hist-invert", "Invert", crate::ui::ButtonTone::Secondary)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            let shown = this.shown.clone();
-                            for i in shown {
-                                if !this.selected.remove(&i) {
-                                    this.selected.insert(i);
+        div()
+            .px(u(PAD))
+            .pb(u(12.))
+            .flex()
+            .flex_col()
+            .gap(u(8.))
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(u(10.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(u(8.))
+                            .child(self.view_mode.render("history-view-mode", cx.listener(|this, i: &usize, _, cx| {
+                                let prev_offset = this.list.logical_scroll_top();
+                                if this.use_events {
+                                    this.timeline_scroll = Some(prev_offset);
+                                } else {
+                                    this.series_scroll = Some(prev_offset);
                                 }
-                            }
-                            this.confirm_clear = None;
-                            this.confirm_task = None;
-                            cx.notify();
-                        })))
+                                this.view_mode.pick(*i);
+                                this.selecting = false;
+                                this.selected.clear();
+                                this.delete_error = false;
+                                this.use_events = *i == 1;
+                                this.built = None;
+                                this.list_layout = None;
+                                this.list.reset_with_uniform_height(0, u(80.));
+                                this.pending_scroll_restore = if this.use_events { this.timeline_scroll } else { this.series_scroll };
+                                cx.notify();
+                            })))
+                            .when(total > 0 && !self.use_events, |d| {
+                                d.when(!narrow, |d| d.child(div().w(gpui::px(1.)).h(u(18.)).flex_none().bg(rgb(theme::border()))))
+                                    .child(self.layout.render("history-layout", cx.listener(|this, i: &usize, _, cx| {
+                                        this.layout.pick(*i);
+                                        let (list_mode, pano_mode) = (*i == 2, *i == 1);
+                                        this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| {
+                                            p.history_list = list_mode;
+                                            p.history_panorama = pano_mode;
+                                        }));
+                                        this.list_layout = None;
+                                        this.list.reset_with_uniform_height(0, u(80.));
+                                        cx.notify();
+                                    })))
+                            })
+                            .when(total > 0, |d| {
+                                d.when(!narrow, |d| d.child(div().w(gpui::px(1.)).h(u(18.)).flex_none().bg(rgb(theme::border()))))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_wrap()
+                                            .items_center()
+                                            .gap(u(5.))
+                                            .children(filters.into_iter().enumerate().map(|(i, (label, on))| {
+                                                ui::filter_chip(label, label, on).h(u(28.)).on_click(cx.listener(move |this, _, _, cx| {
+                                                    match i {
+                                                        0 => this.filters.manga = !on,
+                                                        1 => this.filters.chapter = !on,
+                                                        _ => this.filters.outside = !on,
+                                                    }
+                                                    cx.notify();
+                                                }))
+                                            })),
+                                    )
+                            }),
+                    )
+                    .when(total > 0, |d| {
+                        d.child(div().w(u(200.)).max_w_full().flex_none().child(self.search.clone()))
+                    }),
+            )
+            .when(self.selecting || self.delete_error, |d| {
+                let n_sel = self.selected.len();
+                d.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(u(6.))
+                        .when(self.selecting, |d| {
+                            d.child(ui::status_pill(format!("{n_sel} selected"), if n_sel > 0 { ui::StatusTone::Accent } else { ui::StatusTone::Neutral }))
+                                .child(crate::ui::action_button_compact("hist-all", "Select shown", crate::ui::ButtonTone::Secondary)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.selected = this.shown.iter().copied().collect();
+                                        this.confirm_clear = None;
+                                        this.confirm_task = None;
+                                        cx.notify();
+                                    })))
+                                .child(crate::ui::action_button_compact("hist-invert", "Invert", crate::ui::ButtonTone::Secondary)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        let shown = this.shown.clone();
+                                        for i in shown {
+                                            if !this.selected.remove(&i) {
+                                                this.selected.insert(i);
+                                            }
+                                        }
+                                        this.confirm_clear = None;
+                                        this.confirm_task = None;
+                                        cx.notify();
+                                    })))
+                        })
+                        .when(self.delete_error, |d| {
+                            d.child(div().text_size(u(12.5)).text_color(rgb(theme::danger_text())).child("Could not remove history. Try again."))
+                        }),
+                )
             })
-            .when(self.delete_error, |d| d.child(div().text_size(u(12.5)).text_color(rgb(theme::danger_text())).child("Could not remove history. Try again.")))
             .into_any_element()
     }
 
@@ -479,49 +572,40 @@ impl History {
         }
     }
 
-    fn format_when_short(&self, ms: i64, now: i64, cx: &gpui::App) -> String {
+    fn format_when_short(&self, ms: i64, _now: i64, cx: &gpui::App) -> String {
         if ms <= 0 {
             return "Unknown date".into();
         }
         let p = self.store.read(cx).prefs();
-        if p.relative_timestamps {
-            let diff = now.saturating_sub(ms);
-            if (0..14 * 86_400_000).contains(&diff) {
-                ago(ms, now)
+        crate::time::format_date(ms, p.use_relative_timestamps(), &p.date_format)
+    }
+
+    fn format_when(&self, ms: i64, _now: i64, cx: &gpui::App) -> String {
+        if ms <= 0 {
+            return "Unknown date".into();
+        }
+        let p = self.store.read(cx).prefs();
+        let rel = p.use_relative_timestamps();
+        let base = crate::time::format_date(ms, rel, &p.date_format);
+        if base == "just now" {
+            base
+        } else if p.time_format == "12h" || p.time_format == "24h" {
+            if rel {
+                format!("{base} • {}", crate::time::format_clock(ms, &p.time_format))
             } else {
-                crate::time::format_date(ms, false, &p.date_format)
+                format!("{base} {}", crate::time::format_clock(ms, &p.time_format))
             }
         } else {
-            crate::time::format_date(ms, false, &p.date_format)
+            base
         }
     }
 
-    fn format_when(&self, ms: i64, now: i64, cx: &gpui::App) -> String {
-        if ms <= 0 {
-            return "Unknown date".into();
-        }
-        let p = self.store.read(cx).prefs();
-        if p.relative_timestamps {
-            let diff = now.saturating_sub(ms);
-            let base = if (0..14 * 86_400_000).contains(&diff) {
-                ago(ms, now)
-            } else {
-                crate::time::format_date(ms, false, &p.date_format)
-            };
-            if base == "just now" {
-                base
-            } else if p.time_format == "12h" || p.time_format == "24h" {
-                format!("{base} • {}", crate::time::format_clock(ms, &p.time_format))
-            } else {
-                base
-            }
+    fn cover_key_for(&self, source: &str, url: &str, thumb: Option<&str>, cx: &gpui::App) -> Option<String> {
+        let store = self.store.read(cx);
+        if let Some(path) = store.override_cover(source, url) {
+            Some(format!("ovcover:{}:{}", store.overrides_gen(), path.display()))
         } else {
-            let date = crate::time::format_date(ms, false, &p.date_format);
-            if p.time_format == "12h" || p.time_format == "24h" {
-                format!("{date} {}", crate::time::format_clock(ms, &p.time_format))
-            } else {
-                date
-            }
+            thumb.map(str::to_string)
         }
     }
 
@@ -590,18 +674,27 @@ impl History {
 
     fn card(&mut self, i: usize, now: i64, cx: &mut Context<Self>) -> AnyElement {
         if self.use_events {
-            return self.line(i, now, cx);
+            return self.timeline_card(i, now, cx);
         }
-        let image = {
+        let (image, cover_rgb) = {
             let s = &self.rows[i];
-            if let Some(path) = self.store.read(cx).override_cover(&s.source, s.url()) {
-                let key = format!("ovcover:{}:{}", self.store.read(cx).overrides_gen(), path.display());
-                self.covers.get(&self.cache, Some(Fetch::File(path)), Some(&key), |h: &mut History| &mut h.covers, cx)
+            let thumb = s.manga["thumbnailUrl"].as_str().map(str::to_string);
+            let key = self.cover_key_for(&s.source, s.url(), thumb.as_deref(), cx);
+            let rgb_opt = key.as_deref().and_then(crate::covers::dominant_rgb);
+            let img = if let Some(path) = self.store.read(cx).override_cover(&s.source, s.url()) {
+                let ov_key = format!("ovcover:{}:{}", self.store.read(cx).overrides_gen(), path.display());
+                self.covers.get(&self.cache, Some(Fetch::File(path)), Some(&ov_key), |h: &mut History| &mut h.covers, cx)
             } else {
                 let source = self.registry.read(cx).source(&s.source);
-                let url = s.manga["thumbnailUrl"].as_str().map(str::to_string);
-                self.covers.get(&self.cache, source.map(Fetch::Cover), url.as_deref(), |h: &mut History| &mut h.covers, cx)
-            }
+                self.covers.get(&self.cache, source.map(Fetch::Cover), thumb.as_deref(), |h: &mut History| &mut h.covers, cx)
+            };
+            (img, rgb_opt)
+        };
+        let (glow_rest, glow_hover) = {
+            let p = self.store.read(cx).prefs();
+            let rest = ui::card_glow_bg(cover_rgb, false, false, p);
+            let hov = rest.is_none().then(|| ui::card_glow_bg(cover_rgb, false, true, p)).flatten();
+            (rest, hov)
         };
         let s = &self.rows[i];
         let Some(p) = s.progress.clone() else { return div().into_any_element() };
@@ -619,18 +712,22 @@ impl History {
         let ch_tip = p.chapter_name.clone();
         let full_when = self.format_when(p.at, now, cx);
         let short_when = self.format_when_short(p.at, now, cx);
-        let meta_text = if p.pages > 0 {
-            format_when_cell(p.page, p.pages, &short_when)
-        } else {
-            format!("p.{} • {}", p.page + 1, short_when)
-        };
-        let meta_tip = if p.pages > 0 {
-            format_when_cell(p.page, p.pages, &full_when)
-        } else {
-            format!("p.{} • {}", p.page + 1, full_when)
-        };
-        let scrim_meta = meta_text.clone();
+        let pg_lbl = page_label(p.page, p.pages).unwrap_or_else(|| format!("Page {}", p.page + 1));
+        let meta_tip = format!("{pg_lbl} • {full_when}");
+        let scrim_pg = pg_lbl.clone();
+        let scrim_when = short_when.clone();
         let scrim_tip = meta_tip.clone();
+        let card_grp: gpui::SharedString = gpui::SharedString::from(format!("hist-card-{i}"));
+        let glow_layer = glow_rest.map(|bg| div().absolute().inset_0().bg(bg)).or_else(|| {
+            glow_hover.map(|bg| {
+                div()
+                    .absolute()
+                    .inset_0()
+                    .opacity(0.)
+                    .group_hover(card_grp.clone(), |st| st.opacity(1.))
+                    .bg(bg)
+            })
+        });
         let scrim_el = scrim.then(|| {
             div()
                 .absolute()
@@ -663,26 +760,29 @@ impl History {
                     div()
                         .id(("history-scrim-meta", i))
                         .w_full()
-                        .truncate()
-                        .font_family(crate::fonts::mono())
-                        .text_size(u(10.))
-                        .text_color(theme::with_alpha(crate::ui::COVER_SCRIM_TEXT, 0xCC))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(u(6.))
                         .tooltip(move |_, cx| cx.new(|_| crate::Tip(scrim_tip.clone().into())).into())
-                        .child(scrim_meta.clone()),
+                        .child(div().min_w_0().truncate().text_size(u(10.5)).text_color(theme::with_alpha(crate::ui::COVER_SCRIM_TEXT, 0xEE)).child(scrim_pg))
+                        .child(div().flex_none().font_family(crate::fonts::mono()).text_size(u(10.)).text_color(theme::with_alpha(crate::ui::COVER_SCRIM_TEXT, 0xCC)).child(scrim_when)),
                 )
         });
         let title_tip_below = disp_title.clone();
         let card_el = ui::series_card_frame(("history", i), &r)
             .relative()
+            .overflow_hidden()
             .when(picked_card && framed, |d| d.bg(theme::wash_rgba(theme::accent())))
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                 let s = &this.rows[i];
                 let source = this.registry.read(cx).source_or_saved(&s.source, &s.source_name);
                 crate::menu::show(source, s.manga.clone(), None, ev.position, cx);
             }))
-            .group("history-card")
+            .group(card_grp.clone())
             .w(u(w))
             .cursor_pointer()
+            .children(glow_layer)
             .when(framed && !picked_card, |d| d.hover(|s| s.bg(rgb(theme::hover()))))
             .child(
                 div()
@@ -692,7 +792,6 @@ impl History {
                     .child(cover(image, &disp_title, cover_w, cover_h, 0))
                     .children(scrim_el)
                     .when(picked_card && !framed, |d| {
-                        // Absolute overlay avoids adding layout padding/border width that overflows full-width art.
                         d.child(
                             div()
                                 .absolute()
@@ -714,7 +813,7 @@ impl History {
                     })
                     .when(!self.selecting, |d| {
                         d.child(
-                            crate::remove_history_button(("history-rm", i), "history-card", true)
+                            crate::remove_history_button(("history-rm", i), card_grp.clone(), true)
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
                                     this.confirm_clear = None;
@@ -735,10 +834,12 @@ impl History {
                 d.child(
                     div()
                         .id(("history-title", i))
+                        .relative()
+                        .h(u(36.))
                         .self_start()
                         .max_w_full()
                         .px(u(if framed { 2. } else { 0. }))
-                        .text_size(u(13.5))
+                        .text_size(u(13.))
                         .line_height(u(18.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .line_clamp(2)
@@ -753,9 +854,10 @@ impl History {
                 .child(
                     div()
                         .id(("history-ch", i))
+                        .relative()
                         .px(u(if framed { 2. } else { 0. }))
-                        .text_size(u(12.5))
-                        .text_color(rgb(theme::body()))
+                        .text_size(u(12.))
+                        .text_color(rgb(theme::muted()))
                         .truncate()
                         .tooltip(move |_, cx| cx.new(|_| crate::Tip(ch_tip.clone().into())).into())
                         .child(p.chapter_name.clone()),
@@ -763,187 +865,180 @@ impl History {
                 .child(
                     div()
                         .id(("history-meta", i))
+                        .relative()
+                        .w_full()
                         .px(u(if framed { 2. } else { 0. }))
                         .when(divider_card && r.edge_style != design::EdgeStyle::SolidFill, |d| {
                             d.pt(u(4.)).border_t_1().border_color(rgb(theme::rule()))
                         })
-                        .font_family(crate::fonts::mono())
-                        .text_size(u(11.5))
-                        .text_color(rgb(if picked_card { theme::body() } else { theme::faint() }))
-                        .truncate()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(u(6.))
                         .tooltip(move |_, cx| cx.new(|_| crate::Tip(meta_tip.clone().into())).into())
-                        .child(meta_text),
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(u(11.))
+                                .text_color(rgb(if picked_card { theme::text() } else { theme::body() }))
+                                .child(pg_lbl),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .font_family(crate::fonts::mono())
+                                .text_size(u(10.5))
+                                .text_color(rgb(if picked_card { theme::body() } else { theme::faint() }))
+                                .child(short_when),
+                        ),
                 )
             })
             .on_click(cx.listener(move |this, _, _, cx| this.resume(i, cx)));
         card_el.into_any_element()
     }
 
+    fn timeline_card(&mut self, i: usize, now: i64, cx: &mut Context<Self>) -> AnyElement {
+        let Some(ev) = self.events.get(i).cloned() else { return div().into_any_element() };
+        let (title, source_name, thumb, manga_opt) = match self.store.read(cx).get(&ev.source, &ev.url) {
+            Some(s) => (
+                self.store.read(cx).display_title(&s.source, s.url(), s.title()).to_string(),
+                s.source_name.clone(),
+                s.manga["thumbnailUrl"].as_str().map(str::to_string),
+                Some(s.manga.clone()),
+            ),
+            None => (ev.url.clone(), ev.source.clone(), None, None),
+        };
+        let cover_rgb = self
+            .cover_key_for(&ev.source, &ev.url, thumb.as_deref(), cx)
+            .as_deref()
+            .and_then(crate::covers::dominant_rgb);
+        let image = if let Some(path) = self.store.read(cx).override_cover(&ev.source, &ev.url) {
+            let key = format!("ovcover:{}:{}", self.store.read(cx).overrides_gen(), path.display());
+            self.covers.get(&self.cache, Some(Fetch::File(path)), Some(&key), |h: &mut History| &mut h.covers, cx)
+        } else {
+            let source = self.registry.read(cx).source(&ev.source);
+            self.covers.get(&self.cache, source.map(Fetch::Cover), thumb.as_deref(), |h: &mut History| &mut h.covers, cx)
+        };
+        let glow_hover = {
+            let p = self.store.read(cx).prefs();
+            if p.card_glow_off {
+                None
+            } else {
+                ui::card_glow_bg(cover_rgb, false, true, p)
+            }
+        };
+        let short_when = self.format_when_short(ev.at, now, cx);
+        let full_when = self.format_when(ev.at, now, cx);
+        let ch_line = match page_label(ev.page, ev.pages) {
+            Some(pg) => format!("{} • {pg}", ev.chapter_name),
+            None => ev.chapter_name.clone(),
+        };
+        let meta_line = format!("{source_name} • {short_when}");
+        let meta_tip = format!("{source_name} • {full_when}");
+        let title_tip = title.clone();
+        let r = design::resolved();
+        let rail = if ev.pages > 0 && ev.page + 1 < ev.pages { ui::RowRail::Active } else { ui::RowRail::None };
+        let picked = self.selecting && self.selected.contains(&i);
+        let card_grp: gpui::SharedString = gpui::SharedString::from(format!("hist-ev-{i}"));
+        let card_base = ui::apply_surface_rim(
+            ui::apply_row_rail(
+                div()
+                    .id(("history-ev", i))
+                    .group(card_grp.clone())
+                    .relative()
+                    .h(u(TIMELINE_CARD_H))
+                    .w_full()
+                    .px(u(12.))
+                    .py(u(10.))
+                    .rounded(u(r.radii.card))
+                    .overflow_hidden()
+                    .bg(if picked { theme::wash_rgba(theme::accent()) } else { rgb(theme::surface()) })
+                    .flex()
+                    .items_center()
+                    .gap(u(12.))
+                    .cursor_pointer(),
+                rail,
+                &r,
+            ),
+            &r,
+            r.radii.card,
+        );
+        card_base
+            .when_some(glow_hover, |d, bg| {
+                d.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .opacity(0.)
+                        .group_hover(card_grp.clone(), |st| st.opacity(1.))
+                        .bg(bg),
+                )
+            })
+            .when_some(manga_opt, |d, m| {
+                let s = self.registry.read(cx).source_or_saved(&ev.source, &source_name);
+                d.on_mouse_down(MouseButton::Right, move |me, _, cx| crate::menu::show(s.clone(), m.clone(), None, me.position, cx))
+            })
+            .when(self.selecting, |d| d.child(selection_checkbox(picked, false)))
+            .child(div().relative().flex_none().rounded(u(r.radii.ctrl)).overflow_hidden().child(cover(image, "", 40., 56., 0)))
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(u(2.))
+                    .child(
+                        div()
+                            .id(("history-ev-title", i))
+                            .self_start()
+                            .max_w_full()
+                            .text_size(u(13.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .truncate()
+                            .tooltip(move |_, cx| cx.new(|_| crate::Tip(title_tip.clone().into())).into())
+                            .child(title)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.open_series(i, cx);
+                                cx.stop_propagation();
+                            })),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(u(12.))
+                            .text_color(rgb(theme::body()))
+                            .child(ch_line),
+                    )
+                    .child(
+                        div()
+                            .id(("history-ev-meta", i))
+                            .min_w_0()
+                            .truncate()
+                            .font_family(crate::fonts::mono())
+                            .text_size(u(11.))
+                            .text_color(rgb(theme::faint()))
+                            .tooltip(move |_, cx| cx.new(|_| crate::Tip(meta_tip.clone().into())).into())
+                            .child(meta_line),
+                    ),
+            )
+            .when(!self.selecting, |d| {
+                d.child(
+                    crate::remove_history_button(("history-ev-rm", i), card_grp, false).on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.delete_single_event(i, cx);
+                    })),
+                )
+            })
+            .on_click(cx.listener(move |this, _, _, cx| this.resume(i, cx)))
+            .into_any_element()
+    }
+
     fn line(&mut self, i: usize, now: i64, cx: &mut Context<Self>) -> AnyElement {
         if self.use_events {
-            let Some(ev) = self.events.get(i).cloned() else { return div().into_any_element() };
-            let (title, source_name, thumb, manga_opt) = match self.store.read(cx).get(&ev.source, &ev.url) {
-                Some(s) => (
-                    self.store.read(cx).display_title(&s.source, s.url(), s.title()).to_string(),
-                    s.source_name.clone(),
-                    s.manga["thumbnailUrl"].as_str().map(str::to_string),
-                    Some(s.manga.clone()),
-                ),
-                None => (ev.url.clone(), ev.source.clone(), None, None),
-            };
-            let image = if let Some(path) = self.store.read(cx).override_cover(&ev.source, &ev.url) {
-                let key = format!("ovcover:{}:{}", self.store.read(cx).overrides_gen(), path.display());
-                self.covers.get(&self.cache, Some(Fetch::File(path)), Some(&key), |h: &mut History| &mut h.covers, cx)
-            } else {
-                let source = self.registry.read(cx).source(&ev.source);
-                self.covers.get(&self.cache, source.clone().map(Fetch::Cover), thumb.as_deref(), |h: &mut History| &mut h.covers, cx)
-            };
-            let pct = if ev.pages > 0 { ((ev.page + 1) as f32 / ev.pages as f32).min(1.) } else { 0. };
-            let title_tip = title.clone();
-            let chapter_tip = ev.chapter_name.clone();
-            let source_tip = source_name.clone();
-            let when_text = format_when_cell(ev.page, ev.pages, &self.format_when(ev.at, now, cx));
-            let when_tip = when_text.clone();
-            let compact_row = self.content_w < 580.;
-            let r = design::resolved();
-            let rail = if ev.pages > 0 && ev.page + 1 < ev.pages { ui::RowRail::Active } else { ui::RowRail::None };
-            let card_row = r.row_card_style;
-            let row_base = div()
-                .id(("history-ev", i))
-                .relative()
-                .when(self.selecting, |d| {
-                    let picked = self.selected.contains(&i);
-                    d.bg(if picked {
-                        theme::wash_rgba(theme::accent())
-                    } else if card_row {
-                        rgb(theme::surface())
-                    } else {
-                        rgb(theme::panel_bg())
-                    })
-                    .child(selection_checkbox(picked, false))
-                })
-                .group("history-line")
-                .overflow_hidden()
-                .when(card_row, |d| {
-                    d.mb(u(6.))
-                        .rounded(u(r.radii.card))
-                        .when(!self.selecting, |d| d.bg(rgb(theme::surface())))
-                })
-                .px(u(if card_row { 12. } else { 8. }))
-                .py(u(9.))
-                .flex()
-                .items_center()
-                .gap(u(12.))
-                .when(!card_row && r.edge_style != design::EdgeStyle::SolidFill, |d| {
-                    d.border_b_1().border_color(rgb(if r.row_hairline_rule { theme::rule() } else { theme::border() }))
-                })
-                .cursor_pointer()
-                .hover(|d| d.bg(rgb(if card_row { theme::hover() } else { theme::surface() })));
-            let row_el = if card_row {
-                ui::apply_surface_rim(ui::apply_row_rail(row_base, rail, &r), &r, r.radii.card)
-            } else {
-                ui::apply_row_rail(row_base, rail, &r)
-            };
-            return div()
-                .w_full()
-                .px(u(PAD))
-                .child(
-                    row_el
-                        .when_some(manga_opt, |d, m| {
-                            let s = self.registry.read(cx).source_or_saved(&ev.source, &source_name);
-                            d.on_mouse_down(MouseButton::Right, move |me, _, cx| crate::menu::show(s.clone(), m.clone(), None, me.position, cx))
-                        })
-                        .child(div().flex_none().child(cover(image, "", 40., 56., 0)))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(u(80.))
-                                .flex()
-                                .flex_col()
-                                .gap(u(4.))
-                                .child(
-                                    div()
-                                        .id(("history-ev-title", i))
-                                        .self_start()
-                                        .max_w_full()
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .truncate()
-                                        .tooltip(move |_, cx| cx.new(|_| crate::Tip(title_tip.clone().into())).into())
-                                        .child(title)
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.open_series(i, cx);
-                                            cx.stop_propagation();
-                                        })),
-                                )
-                                .child(
-                                    div()
-                                        .id(("history-ev-ch", i))
-                                        .min_w_0()
-                                        .max_w_full()
-                                        .text_size(u(13.))
-                                        .text_color(rgb(theme::muted()))
-                                        .truncate()
-                                        .tooltip(move |_, cx| cx.new(|_| crate::Tip(chapter_tip.clone().into())).into())
-                                        .child(if compact_row {
-                                            format!("{} · {source_name}", ev.chapter_name)
-                                        } else {
-                                            ev.chapter_name
-                                        }),
-                                )
-                                .when(compact_row, |d| {
-                                    let wt = when_tip.clone();
-                                    d.child(
-                                        div()
-                                            .id(("history-ev-when-c", i))
-                                            .font_family(crate::fonts::mono())
-                                            .text_size(u(11.))
-                                            .text_color(rgb(theme::faint()))
-                                            .truncate()
-                                            .tooltip(move |_, cx| cx.new(|_| crate::Tip(wt.clone().into())).into())
-                                            .child(when_text.clone()),
-                                    )
-                                })
-                                .when(ev.pages > 0, |d| {
-                                    d.child(div().w(u(140.)).max_w_full().child(ui::progress_bar(pct, theme::accent())))
-                                }),
-                        )
-                        .when(!compact_row, |d| {
-                            d.child(
-                                div()
-                                    .id(("history-ev-src", i))
-                                    .flex_none()
-                                    .w(u(140.))
-                                    .truncate()
-                                    .text_size(u(12.5))
-                                    .text_color(rgb(theme::muted()))
-                                    .tooltip(move |_, cx| cx.new(|_| crate::Tip(source_tip.clone().into())).into())
-                                    .child(source_name),
-                            )
-                            .child(
-                                div()
-                                    .id(("history-ev-when", i))
-                                    .flex_none()
-                                    .w(u(210.))
-                                    .truncate()
-                                    .text_right()
-                                    .font_family(crate::fonts::mono())
-                                    .text_size(u(12.))
-                                    .text_color(rgb(theme::faint()))
-                                    .tooltip(move |_, cx| cx.new(|_| crate::Tip(when_tip.clone().into())).into())
-                                    .child(when_text),
-                            )
-                        })
-                        .when(!self.selecting, |d| {
-                            d.child(
-                                crate::remove_history_button(("history-ev-rm", i), "history-line", false).on_click(cx.listener(move |this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.delete_single_event(i, cx);
-                                })),
-                            )
-                        })
-                        .on_click(cx.listener(move |this, _, _, cx| this.resume(i, cx))),
-                )
-                .into_any_element();
+            return self.timeline_card(i, now, cx);
         }
         let image = {
             let s = &self.rows[i];
@@ -958,48 +1053,52 @@ impl History {
         };
         let s = &self.rows[i];
         let Some(p) = s.progress.clone() else { return div().into_any_element() };
-        let pct = if p.pages > 0 { ((p.page + 1) as f32 / p.pages as f32).min(1.) } else { 0. };
+        let pct = if p.pages > 0 { (((p.page + 1) as f32 / p.pages as f32).min(1.) * 100.).round() as usize } else { 0 };
+        let pct_f = if p.pages > 0 { ((p.page + 1) as f32 / p.pages as f32).min(1.) } else { 0. };
         let title_str = self.store.read(cx).display_title(&s.source, s.url(), s.title()).to_string();
         let title_tip = title_str.clone();
         let chapter_tip = p.chapter_name.clone();
         let source_tip = s.source_name.clone();
-        let when_text = format_when_cell(p.page, p.pages, &self.format_when(p.at, now, cx));
-        let when_tip = when_text.clone();
-        let compact_row = self.content_w < 580.;
+        let short_when = self.format_when_short(p.at, now, cx);
+        let full_when = self.format_when(p.at, now, cx);
+        let pg_lbl = page_label(p.page, p.pages).unwrap_or_else(|| format!("Page {}", p.page + 1));
+        let narrow = self.content_w < 740.;
         let r = design::resolved();
         let rail = if p.pages > 0 && p.page + 1 < p.pages { ui::RowRail::Active } else { ui::RowRail::None };
         let card_row = r.row_card_style;
+        let row_grp: gpui::SharedString = gpui::SharedString::from(format!("hist-line-{i}"));
         let row_base = div()
             .id(("history-line", i))
+            .group(row_grp.clone())
             .relative()
             .when(self.selecting, |d| {
                 let picked = self.selected.contains(&i);
                 d.bg(if picked {
                     theme::wash_rgba(theme::accent())
-                } else if card_row {
-                    rgb(theme::surface())
                 } else {
-                    rgb(theme::panel_bg())
+                    rgb(theme::surface())
                 })
                 .child(selection_checkbox(picked, false))
             })
-            .group("history-line")
             .overflow_hidden()
             .when(card_row, |d| {
                 d.mb(u(6.))
                     .rounded(u(r.radii.card))
                     .when(!self.selecting, |d| d.bg(rgb(theme::surface())))
             })
-            .px(u(if card_row { 12. } else { 8. }))
+            .when(!card_row, |d| {
+                d.when(!self.selecting, |d| d.bg(rgb(theme::surface())))
+                    .when(r.edge_style != design::EdgeStyle::SolidFill, |d| {
+                        d.border_b_1().border_color(rgb(if r.row_hairline_rule { theme::rule() } else { theme::border() }))
+                    })
+            })
+            .px(u(14.))
             .py(u(9.))
             .flex()
             .items_center()
-            .gap(u(12.))
-            .when(!card_row && r.edge_style != design::EdgeStyle::SolidFill, |d| {
-                d.border_b_1().border_color(rgb(if r.row_hairline_rule { theme::rule() } else { theme::border() }))
-            })
+            .gap(u(14.))
             .cursor_pointer()
-            .hover(|d| d.bg(rgb(if card_row { theme::hover() } else { theme::surface() })));
+            .hover(|d| d.bg(rgb(theme::hover())));
         let row_el = if card_row {
             ui::apply_surface_rim(ui::apply_row_rail(row_base, rail, &r), &r, r.radii.card)
         } else {
@@ -1015,20 +1114,21 @@ impl History {
                         let source = this.registry.read(cx).source_or_saved(&s.source, &s.source_name);
                         crate::menu::show(source, s.manga.clone(), None, ev.position, cx);
                     }))
-                    .child(div().flex_none().child(cover(image, "", 40., 56., 0)))
+                    .child(div().flex_none().rounded(u(r.radii.ctrl)).overflow_hidden().child(cover(image, "", 34., 48., 0)))
                     .child(
                         div()
                             .flex_1()
-                            .min_w(u(80.))
+                            .min_w(u(120.))
                             .flex()
                             .flex_col()
-                            .gap(u(4.))
+                            .gap(u(2.))
                             .child(
                                 div()
                                     .id(("history-line-title", i))
                                     .self_start()
                                     .max_w_full()
-                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_size(u(13.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
                                     .truncate()
                                     .tooltip(move |_, cx| cx.new(|_| crate::Tip(title_tip.clone().into())).into())
                                     .child(title_str)
@@ -1042,72 +1142,80 @@ impl History {
                                     .id(("history-line-ch", i))
                                     .min_w_0()
                                     .max_w_full()
-                                    .text_size(u(13.))
+                                    .text_size(u(12.))
                                     .text_color(rgb(theme::muted()))
                                     .truncate()
                                     .tooltip(move |_, cx| cx.new(|_| crate::Tip(chapter_tip.clone().into())).into())
-                                    .child(if compact_row {
-                                        format!("{} · {}", p.chapter_name, s.source_name)
+                                    .child(if narrow {
+                                        format!("{} • {}", p.chapter_name, s.source_name)
                                     } else {
                                         p.chapter_name.clone()
                                     }),
-                            )
-                            .when(compact_row, |d| {
-                                let wt = when_tip.clone();
-                                d.child(
-                                    div()
-                                        .id(("history-line-when-c", i))
-                                        .font_family(crate::fonts::mono())
-                                        .text_size(u(11.))
-                                        .text_color(rgb(theme::faint()))
-                                        .truncate()
-                                        .tooltip(move |_, cx| cx.new(|_| crate::Tip(wt.clone().into())).into())
-                                        .child(when_text.clone()),
-                                )
-                            })
-                            .when(p.pages > 0, |d| {
-                                d.child(div().w(u(140.)).max_w_full().child(ui::progress_bar(pct, theme::accent())))
-                            }),
+                            ),
                     )
-                    .when(!compact_row, |d| {
+                    .child(
+                        div()
+                            .w(u(if narrow { 112. } else { 150. }))
+                            .flex_none()
+                            .flex()
+                            .flex_col()
+                            .gap(u(4.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(u(6.))
+                                    .child(div().text_size(u(10.5)).text_color(rgb(theme::muted())).truncate().child(pg_lbl))
+                                    .when(p.pages > 0, |d| {
+                                        d.child(div().flex_none().font_family(crate::fonts::mono()).text_size(u(10.5)).text_color(rgb(theme::faint())).child(format!("{pct}%")))
+                                    }),
+                            )
+                            .when(p.pages > 0, |d| d.child(ui::progress_bar(pct_f, theme::accent()))),
+                    )
+                    .when(!narrow, |d| {
                         d.child(
                             div()
                                 .id(("history-line-src", i))
                                 .flex_none()
-                                .w(u(140.))
+                                .w(u(112.))
                                 .truncate()
-                                .text_size(u(12.5))
-                                .text_color(rgb(theme::muted()))
+                                .text_size(u(12.))
+                                .text_color(rgb(theme::body()))
                                 .tooltip(move |_, cx| cx.new(|_| crate::Tip(source_tip.clone().into())).into())
                                 .child(s.source_name.clone()),
                         )
-                        .child(
-                            div()
-                                .id(("history-line-when", i))
-                                .flex_none()
-                                .w(u(210.))
-                                .truncate()
-                                .text_right()
-                                .font_family(crate::fonts::mono())
-                                .text_size(u(12.))
-                                .text_color(rgb(theme::faint()))
-                                .tooltip(move |_, cx| cx.new(|_| crate::Tip(when_tip.clone().into())).into())
-                                .child(when_text),
-                        )
                     })
+                    .child(
+                        div()
+                            .id(("history-line-when", i))
+                            .flex_none()
+                            .w(u(72.))
+                            .truncate()
+                            .text_right()
+                            .font_family(crate::fonts::mono())
+                            .text_size(u(11.))
+                            .text_color(rgb(theme::faint()))
+                            .tooltip(move |_, cx| cx.new(|_| crate::Tip(full_when.clone().into())).into())
+                            .child(short_when),
+                    )
                     .when(!self.selecting, |d| {
                         d.child(
-                            crate::remove_history_button(("history-line-rm", i), "history-line", false).on_click(cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.confirm_clear = None;
-                                this.confirm_task = None;
-                                this.delete_error = false;
-                                let (source, url) = {
-                                    let s = &this.rows[i];
-                                    (s.source.clone(), s.url().to_string())
-                                };
-                                this.store.update(cx, |store, cx| store.remove_from_history(&source, &url, cx));
-                            })),
+                            crate::remove_history_button(("history-line-rm", i), row_grp, false)
+                                .size(u(26.))
+                                .rounded(u(r.radii.btn))
+                                .hover(|st| st.bg(rgb(theme::hover())))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.confirm_clear = None;
+                                    this.confirm_task = None;
+                                    this.delete_error = false;
+                                    let (source, url) = {
+                                        let s = &this.rows[i];
+                                        (s.source.clone(), s.url().to_string())
+                                    };
+                                    this.store.update(cx, |store, cx| store.remove_from_history(&source, &url, cx));
+                                })),
                         )
                     })
                     .on_click(cx.listener(move |this, _, _, cx| this.resume(i, cx))),
@@ -1116,41 +1224,75 @@ impl History {
     }
 
     fn panorama_card(&mut self, i: usize, now: i64, cx: &mut Context<Self>) -> AnyElement {
-        let image = {
+        let (image, cover_rgb) = {
             let s = &self.rows[i];
-            if let Some(path) = self.store.read(cx).override_cover(&s.source, s.url()) {
-                let key = format!("ovcover:{}:{}", self.store.read(cx).overrides_gen(), path.display());
-                self.covers.get(&self.cache, Some(Fetch::File(path)), Some(&key), |h: &mut History| &mut h.covers, cx)
+            let thumb = s.manga["thumbnailUrl"].as_str().map(str::to_string);
+            let key = self.cover_key_for(&s.source, s.url(), thumb.as_deref(), cx);
+            let rgb_opt = key.as_deref().and_then(crate::covers::dominant_rgb);
+            let img = if let Some(path) = self.store.read(cx).override_cover(&s.source, s.url()) {
+                let ov_key = format!("ovcover:{}:{}", self.store.read(cx).overrides_gen(), path.display());
+                self.covers.get(&self.cache, Some(Fetch::File(path)), Some(&ov_key), |h: &mut History| &mut h.covers, cx)
             } else {
                 let source = self.registry.read(cx).source(&s.source);
-                let url = s.manga["thumbnailUrl"].as_str().map(str::to_string);
-                self.covers.get(&self.cache, source.map(Fetch::Cover), url.as_deref(), |h: &mut History| &mut h.covers, cx)
-            }
+                self.covers.get(&self.cache, source.map(Fetch::Cover), thumb.as_deref(), |h: &mut History| &mut h.covers, cx)
+            };
+            (img, rgb_opt)
+        };
+        let (glow_off, glow_accent) = {
+            let p = self.store.read(cx).prefs();
+            (p.card_glow_off, p.card_glow_source == "accent")
         };
         let s = &self.rows[i];
         let Some(p) = s.progress.clone() else { return div().into_any_element() };
         let w = self.card_w;
-        let h = (w * 0.56).clamp(118., 190.);
         let pct = if p.pages > 0 { ((p.page + 1) as f32 / p.pages as f32).min(1.) } else { 0. };
         let title = self.store.read(cx).display_title(&s.source, s.url(), s.title()).to_string();
         let title_tip = title.clone();
         let full_when = self.format_when(p.at, now, cx);
         let short_when = self.format_when_short(p.at, now, cx);
-        let meta = format_when_cell(p.page, p.pages, &short_when);
-        let ch_line = p.chapter_name.clone();
-        let meta_tip = format_when_cell(p.page, p.pages, &full_when);
+        let pg_lbl = page_label(p.page, p.pages).unwrap_or_else(|| format!("Page {}", p.page + 1));
+        let ch_line = format!("{} • {}", p.chapter_name, s.source_name);
         let picked = self.selecting && self.selected.contains(&i);
         let r_d = design::resolved();
+        let tint_rgb = if glow_off {
+            theme::surface()
+        } else if glow_accent {
+            theme::accent()
+        } else {
+            cover_rgb.unwrap_or_else(theme::accent)
+        };
+        let top_alpha: u8 = if glow_off {
+            0x00
+        } else if theme::is_light() {
+            0x22
+        } else {
+            0x38
+        };
+        let card_grp: gpui::SharedString = gpui::SharedString::from(format!("hist-pano-{i}"));
         let pano_el = div()
             .id(("history-pano", i))
-            .group("history-card")
+            .group(card_grp.clone())
             .relative()
             .w(u(w))
+            .h(u(PANO_CARD_H))
+            .p(u(11.))
             .rounded(u(r_d.radii.card))
             .overflow_hidden()
             .bg(if picked { theme::wash_rgba(theme::accent()) } else { rgb(theme::surface()) })
+            .flex()
+            .items_stretch()
+            .gap(u(12.))
             .cursor_pointer();
         ui::apply_surface_rim(pano_el, &r_d, r_d.radii.card)
+            .when(!glow_off && !picked, |d| {
+                d.child(
+                    div().absolute().inset_0().bg(gpui::linear_gradient(
+                        125.,
+                        gpui::linear_color_stop(theme::with_alpha(tint_rgb, top_alpha), 0.),
+                        gpui::linear_color_stop(theme::with_alpha(tint_rgb, 0x00), 0.68),
+                    )),
+                )
+            })
             .when(picked && r_d.edge_style != design::EdgeStyle::SolidFill, |d| {
                 d.border_color(if r_d.allows_colored_outer_ring {
                     theme::with_alpha(theme::accent(), (r_d.max_accent_border_alpha * 255.).round() as u8)
@@ -1166,54 +1308,38 @@ impl History {
             .child(
                 div()
                     .relative()
-                    .w_full()
-                    .h(u(h))
+                    .flex_none()
+                    .rounded(u(r_d.radii.ctrl))
                     .overflow_hidden()
-                    .bg(rgb(theme::bg()))
-                    .when_some(image, |d, img_data| d.child(gpui::img(img_data).size_full().object_fit(gpui::ObjectFit::Cover)))
-                    .child(div().absolute().inset_0().bg(theme::scrim(0x28)))
+                    .child(cover(image, &title, 56., 82., 0))
                     .when(self.selecting, |d| {
-                        let picked = self.selected.contains(&i);
-                        d.child(selection_checkbox(picked, true).absolute().top(u(6.)).left(u(6.)))
-                    })
-                    .when(!self.selecting, |d| {
-                        d.child(
-                            crate::remove_history_button(("history-pano-rm", i), "history-card", true)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.confirm_clear = None;
-                                    this.confirm_task = None;
-                                    this.delete_error = false;
-                                    let (source, url) = {
-                                        let s = &this.rows[i];
-                                        (s.source.clone(), s.url().to_string())
-                                    };
-                                    this.store.update(cx, |store, cx| store.remove_from_history(&source, &url, cx));
-                                })),
-                        )
-                    })
+                        d.child(selection_checkbox(picked, true).absolute().top(u(4.)).left(u(4.)))
+                    }),
+            )
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(u(3.))
                     .child(
                         div()
-                            .absolute()
-                            .left_0()
-                            .right_0()
-                            .bottom_0()
-                            .child(crate::ui::panorama_scrim_overlay())
-                            .px(u(10.))
-                            .pt(u(10.))
-                            .pb(u(10.))
                             .flex()
-                            .flex_col()
-                            .gap(u(2.))
+                            .items_start()
+                            .justify_between()
+                            .gap(u(6.))
                             .child(
                                 div()
                                     .id(("history-pano-title", i))
-                                    .self_start()
-                                    .max_w_full()
-                                    .truncate()
-                                    .text_size(u(14.))
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(u(13.5))
+                                    .line_height(u(16.5))
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(crate::ui::COVER_SCRIM_TEXT))
+                                    .line_clamp(2)
+                                    .text_ellipsis()
                                     .tooltip(move |_, cx| cx.new(|_| crate::Tip(title_tip.clone().into())).into())
                                     .child(title)
                                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -1221,38 +1347,55 @@ impl History {
                                         cx.stop_propagation();
                                     })),
                             )
-                            .child(
-                                div()
-                                    .id(("history-pano-ch", i))
-                                    .truncate()
-                                    .font_family(crate::fonts::sans())
-                                    .text_size(u(12.))
-                                    .text_color(theme::with_alpha(crate::ui::COVER_SCRIM_TEXT, 0xEE))
-                                    .child(ch_line),
-                            )
+                            .when(!self.selecting, |d| {
+                                d.child(
+                                    crate::remove_history_button(("history-pano-rm", i), card_grp, false)
+                                        .size(u(22.))
+                                        .rounded(u(r_d.radii.btn))
+                                        .hover(|st| st.bg(rgb(theme::hover())))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.confirm_clear = None;
+                                            this.confirm_task = None;
+                                            this.delete_error = false;
+                                            let (source, url) = {
+                                                let s = &this.rows[i];
+                                                (s.source.clone(), s.url().to_string())
+                                            };
+                                            this.store.update(cx, |store, cx| store.remove_from_history(&source, &url, cx));
+                                        })),
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .id(("history-pano-ch", i))
+                            .truncate()
+                            .text_size(u(11.5))
+                            .text_color(rgb(theme::muted()))
+                            .child(ch_line),
+                    )
+                    .child(
+                        div()
+                            .mt_auto()
+                            .flex()
+                            .flex_col()
+                            .gap(u(4.))
+                            .when(p.pages > 0, |d| {
+                                d.child(ui::progress_bar(pct, theme::accent()))
+                            })
                             .child(
                                 div()
                                     .id(("history-pano-meta", i))
-                                    .truncate()
-                                    .font_family(crate::fonts::mono())
-                                    .text_size(u(11.5))
-                                    .text_color(theme::with_alpha(crate::ui::COVER_SCRIM_TEXT, 0xCC))
-                                    .tooltip(move |_, cx| cx.new(|_| crate::Tip(meta_tip.clone().into())).into())
-                                    .child(meta),
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(u(6.))
+                                    .tooltip(move |_, cx| cx.new(|_| crate::Tip(full_when.clone().into())).into())
+                                    .child(div().text_size(u(10.5)).text_color(rgb(theme::body())).truncate().child(pg_lbl))
+                                    .child(div().flex_none().font_family(crate::fonts::mono()).text_size(u(10.5)).text_color(rgb(theme::faint())).child(short_when)),
                             ),
-                    )
-                    .when(p.pages > 0, |d| {
-                        d.child(
-                            div()
-                                .absolute()
-                                .bottom_0()
-                                .left_0()
-                                .right_0()
-                                .h(u(3.))
-                                .bg(theme::with_alpha(crate::ui::COVER_SCRIM_TEXT, 0x38))
-                                .child(div().h_full().w(relative(pct)).bg(rgb(theme::accent()))),
-                        )
-                    }),
+                    ),
             )
             .on_click(cx.listener(move |this, _, _, cx| this.resume(i, cx)))
             .into_any_element()
@@ -1281,16 +1424,21 @@ impl History {
             }
             Some(Item::Row(start, end)) => {
                 let pano = !self.use_events && self.store.read(cx).prefs().history_panorama && !self.store.read(cx).prefs().history_list;
+                let timeline = self.use_events;
+                let row_gap = if timeline { TIMELINE_GAP } else if pano { PANO_GAP } else { GAP };
                 let cards: Vec<AnyElement> = (start..end)
                     .map(|k| {
-                        if pano {
+                        let el = if timeline {
+                            self.timeline_card(self.shown[k], now, cx)
+                        } else if pano {
                             self.panorama_card(self.shown[k], now, cx)
                         } else {
                             self.card(self.shown[k], now, cx)
-                        }
+                        };
+                        div().w(u(self.card_w)).flex_none().child(el).into_any_element()
                     })
                     .collect();
-                div().flex().gap(u(GAP)).px(u(PAD)).pb(u(GAP)).children(cards).into_any_element()
+                div().flex().gap(u(row_gap)).px(u(PAD)).pb(u(row_gap)).children(cards).into_any_element()
             }
             Some(Item::Line(pos)) => self.line(self.shown[pos], now, cx),
             Some(Item::LoadMore) => div()
@@ -1427,15 +1575,28 @@ impl Render for History {
         let pano = !as_list && as_pano && !self.use_events;
         let cw = crate::content_width(window);
         self.content_w = cw / crate::zoom().max(0.5);
-        let (cols, raw_card_w) = grid(cw, PAD, GAP, if pano { 320. } else { CARD_W });
+        let avail = (self.content_w - 2. * PAD).max(200.);
+        let (cols, raw_card_w) = if self.use_events {
+            let t_cols = if self.content_w >= 900. { 2 } else { 1 };
+            let t_w = (avail - TIMELINE_GAP * (t_cols - 1) as f32) / t_cols as f32;
+            (t_cols, t_w)
+        } else if pano {
+            let p_cols = (((avail + PANO_GAP) / 442.).floor() as usize).max(1);
+            let p_w = ((avail - PANO_GAP * (p_cols - 1) as f32) / p_cols as f32).max(200.);
+            (p_cols, p_w)
+        } else {
+            let max_cols = (((avail + GAP) / (210. + GAP)).floor() as usize).clamp(1, 6);
+            let w = (avail - GAP * (max_cols - 1) as f32) / max_cols as f32;
+            (max_cols, w)
+        };
         self.cols = cols;
-        self.card_w = if cols == 1 {
-            let cap = if pano { 460. } else { (CARD_W * 1.65).round() };
-            raw_card_w.min(cap)
+        self.card_w = if cols == 1 && !self.use_events && !pano {
+            raw_card_w.min((CARD_W * 1.65).round())
         } else {
             raw_card_w
         };
-        let effective_list = as_list || self.use_events;
+        let effective_list = as_list && !self.use_events;
+        let narrow_list = effective_list && self.content_w < 740.;
         let mut items = Vec::new();
         let mut pos = 0;
         while pos < self.shown.len() {
@@ -1467,6 +1628,8 @@ impl Render for History {
             r_design.density_pad_scale.to_bits().hash(&mut h);
             r_design.radius_scale.to_bits().hash(&mut h);
             r_design.row_card_style.hash(&mut h);
+            self.use_events.hash(&mut h);
+            narrow_list.hash(&mut h);
             h.finish()
         };
         let layout_key = (items.len(), effective_list, pano, self.cols, self.card_w.round() as i32, crate::zoom().to_bits(), design_sig);
@@ -1480,7 +1643,6 @@ impl Render for History {
                 && old_cw == self.card_w.round() as i32
                 && old_z == crate::zoom().to_bits()
                 && old_dsig == design_sig
-                && effective_list
                 && self.use_events
                 && self.had_load_more
                 && old_len > 0
@@ -1495,7 +1657,7 @@ impl Render for History {
                 let keep_scroll = self.list_layout.is_some_and(|(_, ol, op, oc, _, _, od)| {
                     ol == effective_list && op == pano && oc == self.cols && od == design_sig
                 });
-                let h = u(row_height_estimate(effective_list, pano, self.card_w, &r_design));
+                let h = u(row_height_estimate(effective_list, pano, self.use_events, narrow_list, self.card_w, &r_design));
                 self.list.reset_with_uniform_height(items.len(), h);
                 if let Some(saved) = self.pending_scroll_restore.take() {
                     let clamped = gpui::ListOffset {
@@ -1529,56 +1691,14 @@ impl Render for History {
             "series"
         };
         let note = if count != total || !self.query.is_empty() {
-            format!("{count} of {total} {unit}")
+            format!("{} of {} {unit}", crate::stats::fmt_num(count as u64), crate::stats::fmt_num(total as u64))
         } else {
-            format!("{total} {unit}")
+            format!("{} {unit}", crate::stats::fmt_num(total as u64))
         };
         let confirming = self.confirm_clear.is_some();
         let this = cx.entity();
         let mut actions: Vec<AnyElement> = Vec::new();
         if total > 0 {
-            actions.push(div().w(u(220.)).max_w_full().child(self.search.clone()).into_any_element());
-        }
-        actions.push(
-            self.view_mode
-                .render("history-view-mode", cx.listener(|this, i: &usize, _, cx| {
-                    let prev_offset = this.list.logical_scroll_top();
-                    if this.use_events {
-                        this.timeline_scroll = Some(prev_offset);
-                    } else {
-                        this.series_scroll = Some(prev_offset);
-                    }
-                    this.view_mode.pick(*i);
-                    this.selecting = false;
-                    this.selected.clear();
-                    this.delete_error = false;
-                    this.use_events = *i == 1;
-                    this.built = None;
-                    this.list_layout = None;
-                    this.list.reset_with_uniform_height(0, u(80.));
-                    this.pending_scroll_restore = if this.use_events { this.timeline_scroll } else { this.series_scroll };
-                    cx.notify();
-                }))
-                .into_any_element(),
-        );
-        if total > 0 {
-            if !self.use_events {
-                actions.push(
-                    self.layout
-                        .render("history-layout", cx.listener(|this, i: &usize, _, cx| {
-                            this.layout.pick(*i);
-                            let (list_mode, pano_mode) = (*i == 2, *i == 1);
-                            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| {
-                                p.history_list = list_mode;
-                                p.history_panorama = pano_mode;
-                            }));
-                            this.list_layout = None;
-                            this.list.reset_with_uniform_height(0, u(80.));
-                            cx.notify();
-                        }))
-                        .into_any_element(),
-                );
-            }
             actions.push(
                 ui::action_button(
                     "hist-select",
@@ -1645,7 +1765,7 @@ impl Render for History {
                     .pb(u(10.))
                     .child(ui::page_header_bar("History", None, Some(note.into()), actions)),
             )
-            .when(total > 0, |d| d.child(self.tools(cx)))
+            .child(self.tools(total, cx))
             .when(self.store.read(cx).history_restore_error(), |d| {
                 d.child(
                     div()
@@ -1736,12 +1856,15 @@ fn combined_history_filters_match_only_partial_chapters() {
 #[test]
 fn history_row_height_and_when_format_cover_all_modes() {
     let r = design::resolved();
-    let expected_list = (if r.row_card_style { 84. } else { 76. } * r.density_pad_scale.max(0.85)).round();
-    assert_eq!(row_height_estimate(true, false, 200., &r), expected_list);
-    assert_eq!(row_height_estimate(false, true, 320., &r), 320. * 0.56 + GAP);
-    assert_eq!(row_height_estimate(false, true, 100., &r), 118. + GAP);
-    let h_grid = row_height_estimate(false, false, 180., &r);
+    assert_eq!(row_height_estimate(false, false, true, false, 400., &r), TIMELINE_CARD_H + TIMELINE_GAP);
+    let expected_list = if r.row_card_style { 74. } else { 68. };
+    assert_eq!(row_height_estimate(true, false, false, false, 200., &r), expected_list);
+    assert_eq!(row_height_estimate(true, false, false, true, 200., &r), 86.);
+    assert_eq!(row_height_estimate(false, true, false, false, 320., &r), PANO_CARD_H + PANO_GAP);
+    let h_grid = row_height_estimate(false, false, false, false, 180., &r);
     assert!(h_grid > 180.);
+    assert_eq!(page_label(0, 0), None);
+    assert_eq!(page_label(4, 20).as_deref(), Some("Page 5/20"));
     assert_eq!(format_when_cell(0, 0, "today"), "today");
-    assert_eq!(format_when_cell(4, 20, "today"), "p.5/20 • today");
+    assert_eq!(format_when_cell(4, 20, "today"), "Page 5/20 • today");
 }

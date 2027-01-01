@@ -485,6 +485,9 @@ pub struct Prefs {
     pub pure_black: bool,
     #[serde(default)]
     pub relative_timestamps: bool,
+    /// Opt-out flag so the relative date ladder defaults ON (`Lab v2` Tab 4 `Var A`) for both new and existing DBs.
+    #[serde(default)]
+    pub absolute_timestamps: bool,
     /// "", "dmy", "mdy", or "short".
     #[serde(default)]
     pub date_format: String,
@@ -675,6 +678,11 @@ pub struct Prefs {
 }
 
 impl Prefs {
+    /// Whether to display the unified relative date ladder (ON by default unless user turned it off).
+    pub fn use_relative_timestamps(&self) -> bool {
+        !self.absolute_timestamps
+    }
+
     /// Returns a privacy-safe copy of preferences for diagnostic bundle export.
     pub fn redacted_for_diag(&self) -> Self {
         let mut p = self.clone();

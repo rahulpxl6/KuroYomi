@@ -531,9 +531,12 @@ impl Settings {
         let rel_ts_row = self.toggle_row(
             "rel-ts-sw",
             "Relative timestamps",
-            "Show dates like '3 d ago' for recent chapters and history.",
-            prefs.relative_timestamps,
-            |p, v| p.relative_timestamps = v,
+            "Show dates like '3 days ago' for recent chapters and history.",
+            prefs.use_relative_timestamps(),
+            |p, v| {
+                p.relative_timestamps = v;
+                p.absolute_timestamps = !v;
+            },
         );
         let cur_dfmt = prefs.date_format.clone();
         let date_fmt_row = row(

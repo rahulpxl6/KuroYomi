@@ -183,6 +183,7 @@ use std::collections::BTreeMap;
                 auto_delete_keep_bookmarked: true,
                 pure_black: true,
                 relative_timestamps: true,
+                absolute_timestamps: true,
                 date_format: "dmy".into(),
                 custom_user_agent: "KuroYomi/1.0".into(),
                 auto_delete_on_manual_mark: true,
@@ -492,6 +493,7 @@ use std::collections::BTreeMap;
         expected.prefs.auto_delete_keep_bookmarked = false;
         expected.prefs.pure_black = false;
         expected.prefs.relative_timestamps = false;
+        expected.prefs.absolute_timestamps = false;
         expected.prefs.date_format.clear();
         expected.prefs.custom_user_agent.clear();
         expected.prefs.auto_delete_on_manual_mark = false;

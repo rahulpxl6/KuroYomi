@@ -125,6 +125,7 @@ impl Root {
                 this.open_source_search(&ev.source_id, ev.query.clone(), window, cx);
             }),
             cx.subscribe_in(&library, window, |this, _, ev: &OpenManga, window, cx| this.open_manga(ev, window, cx)),
+            cx.subscribe_in(&library, window, |this, _, ev: &library::OpenMangaChapters, window, cx| this.open_manga_chapters(&ev.0, window, cx)),
             cx.subscribe_in(&library, window, |this, _, ev: &Resume, window, cx| this.resume(ev, window, cx)),
             cx.subscribe_in(&library, window, |this, _, _: &GoBrowse, window, cx| this.show(Tab::Browse, window, cx)),
             cx.subscribe_in(&library, window, |this, _, _: &library::GoLibrarySettings, window, cx| {

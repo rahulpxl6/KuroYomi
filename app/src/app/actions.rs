@@ -487,6 +487,16 @@ impl Root {
         self.attach_manga(view, window, cx);
     }
 
+    pub(crate) fn open_manga_chapters(&mut self, ev: &OpenManga, window: &mut Window, cx: &mut Context<Self>) {
+        let (source, cache, store, registry, manga) = (ev.source.clone(), self.cache.clone(), self.store.clone(), self.registry.clone(), ev.manga.clone());
+        let view = cx.new(|cx| {
+            let mut m = MangaView::new(source, cache, store, registry, manga, cx);
+            m.pending_scroll_chapters = true;
+            m
+        });
+        self.attach_manga(view, window, cx);
+    }
+
     pub(super) fn open_saved(&mut self, ev: &saved::OpenSaved, window: &mut Window, cx: &mut Context<Self>) {
         let (source, cache, store, registry, manga, chapters) = (ev.source.clone(), self.cache.clone(), self.store.clone(), self.registry.clone(), ev.manga.clone(), ev.chapters.clone());
         let view = cx.new(|cx| MangaView::local(source, cache, store, registry, manga, chapters, cx));

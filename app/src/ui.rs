@@ -536,11 +536,6 @@ pub fn cover_scrim_overlay() -> Div {
 /// High-contrast warm-white text token over dark cover scrims.
 pub const COVER_SCRIM_TEXT: u32 = 0xFAF7F2;
 
-/// Shared panorama / banner dark scrim overlay (`#10 Panorama`).
-pub fn panorama_scrim_overlay() -> Div {
-    div().absolute().inset_0().bg(gpui::rgba(0x0B0B0CCC))
-}
-
 fn button_colors(tone: ButtonTone, r: &ResolvedDesign) -> (gpui::Rgba, gpui::Rgba, u32, FontWeight) {
     match tone {
         ButtonTone::Primary => {

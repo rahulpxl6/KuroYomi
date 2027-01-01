@@ -9,7 +9,7 @@ mod modals;
 mod model;
 mod types;
 mod updater;
-pub use types::{BulkMigrate, GoBrowse, GoLibrarySettings, Notice, Resume};
+pub use types::{BulkMigrate, GoBrowse, GoLibrarySettings, Notice, OpenMangaChapters, Resume};
 pub(crate) use cards::{page_shelf, shelf_arrow};
 pub(crate) use model::day_label;
 use cards::{card_layout_metrics, list_cover_h};
@@ -26,7 +26,7 @@ use crate::input::{InputEvent, TextInput};
 use crate::registry::Registry;
 use crate::Source;
 use crate::segmented::Segmented;
-use crate::store::{Series, Store, ago, now_ms};
+use crate::store::{Series, Store, now_ms};
 use crate::{theme, u};
 use gpui::{
     Animation, AnimationExt, AnyElement, App, AppContext, ClickEvent, Context, Div, Entity, EventEmitter,
@@ -87,6 +87,8 @@ pub struct Library {
     cancel_update: Arc<std::sync::atomic::AtomicBool>,
     update_menu_open: bool,
     update_menu_closed: Option<Instant>,
+    upd_filters_open: bool,
+    upd_filters_closed: Option<Instant>,
     locked: bool,
     launch_checked: bool,
     last_auto_attempt: Option<Instant>,
@@ -200,6 +202,7 @@ impl EventEmitter<OpenManga> for Library {}
 impl EventEmitter<Resume> for Library {}
 impl EventEmitter<GoBrowse> for Library {}
 impl EventEmitter<GoLibrarySettings> for Library {}
+impl EventEmitter<OpenMangaChapters> for Library {}
 impl EventEmitter<BulkMigrate> for Library {}
 impl EventEmitter<Notice> for Library {}
 
@@ -464,6 +467,8 @@ impl Library {
             cancel_update: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             update_menu_open: false,
             update_menu_closed: None,
+            upd_filters_open: false,
+            upd_filters_closed: None,
             locked: false,
             launch_checked: false,
             last_auto_attempt: None,
@@ -597,18 +602,24 @@ impl Library {
                     let p = self.store.read(cx).prefs();
                     let stopping = self.cancel_update.load(std::sync::atomic::Ordering::Relaxed);
                     let smart_on = p.smart_updates;
+                    let rel_ts = p.use_relative_timestamps();
+                    let date_fmt = p.date_format.clone();
                     let note = match self.checking {
                         Some((done, total)) if stopping => format!("Stopping… {done}/{total}"),
                         Some((done, total)) => format!("Checking {done}/{total}"),
                         None if smart_on && self.smart_skipped > 0 => {
-                            format!("{} unread • {} smart-skipped", self.fresh_total, self.smart_skipped)
+                            format!("{} unread • {} smart-skipped", crate::stats::fmt_num(self.fresh_total as u64), crate::stats::fmt_num(self.smart_skipped as u64))
                         }
-                        None => format!("{} unread", self.fresh_total),
+                        None => format!("{} unread", crate::stats::fmt_num(self.fresh_total as u64)),
                     };
                     let last = p.library_options.updated_at.max(p.last_library_update);
                     let paused = p.updates_off;
                     let count = self.today_count;
-                    let when = if last > 0 { ago(last, now_ms()) } else { "never".into() };
+                    let when = if last > 0 {
+                        crate::time::format_date(last, rel_ts, &date_fmt)
+                    } else {
+                        "never".into()
+                    };
                     let note = if paused && self.checking.is_none() {
                         format!("Updates paused • {note} • Last updated {when}")
                     } else {
@@ -625,6 +636,7 @@ impl Library {
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.skipped_open = false;
                                     this.update_menu_open = false;
+                                    this.upd_filters_open = false;
                                     this.errors.open = true;
                                     cx.notify();
                                 }))
@@ -636,11 +648,144 @@ impl Library {
                         let frac = if total == 0 { 0. } else { (done as f32 / total as f32).min(1.) };
                         crate::ui::progress_bar(frac, theme::accent())
                     });
+                    let (shown_series, shown_unread) = self
+                        .day_stats
+                        .values()
+                        .fold((0usize, 0usize), |(acc_s, acc_u), &(sn, _, un)| (acc_s + sn, acc_u + un));
+                    let live_count_txt = format!(
+                        "{} new • {} series",
+                        crate::stats::fmt_num(shown_unread as u64),
+                        crate::stats::fmt_num(shown_series as u64),
+                    );
+                    let extra_active = usize::from(matches!(self.updates_filter, UpdatesFilter::Started | UpdatesFilter::Bookmarked))
+                        + usize::from(!exclude);
+                    let narrow_tb = self.width / crate::zoom().max(0.5) < 860.;
+                    let r_uf = crate::design::resolved();
+                    let upd_filters_popover = self.upd_filters_open.then(|| {
+                        let opt_row = |id: &'static str, lbl: &'static str, active: bool| {
+                            div()
+                                .id(id)
+                                .w_full()
+                                .px(u(10.))
+                                .py(u(7.))
+                                .rounded(u(r_uf.radii.btn))
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(u(10.))
+                                .text_size(u(12.5))
+                                .text_color(rgb(if active { theme::accent_text() } else { theme::body() }))
+                                .bg(if active { theme::wash_rgba(theme::accent()) } else { gpui::rgba(0x00000000) })
+                                .cursor_pointer()
+                                .hover(|s| s.bg(rgb(theme::hover())).text_color(rgb(theme::text())))
+                                .child(lbl)
+                                .when(active, |d| {
+                                    d.child(gpui::svg().path("icons/check.svg").size(u(12.)).text_color(rgb(theme::accent_text())))
+                                })
+                        };
+                        let menu = crate::ui::apply_overlay_rim_stateful(
+                            div()
+                                .id("upd-filters-menu")
+                                .occlude()
+                                .mt(u(6.))
+                                .w(u(220.))
+                                .p(u(6.))
+                                .flex()
+                                .flex_col()
+                                .gap(u(2.))
+                                .rounded(u(r_uf.radii.ctrl))
+                                .bg(rgb(theme::surface()))
+                                .shadow_lg(),
+                            &r_uf,
+                        )
+                        .child(div().px(u(8.)).py(u(4.)).font_family(crate::fonts::mono()).text_size(u(10.)).text_color(rgb(theme::faint())).child("MORE FILTERS"))
+                        .child(opt_row("upd-f-Started", "Started", self.updates_filter == UpdatesFilter::Started).on_click(cx.listener(|this, _, _, cx| {
+                            this.updates_filter = if this.updates_filter == UpdatesFilter::Started { UpdatesFilter::All } else { UpdatesFilter::Started };
+                            this.upd_filters_open = false;
+                            this.upd_filters_closed = Some(Instant::now());
+                            this.preserve_updates_scroll = false;
+                            this.relayout = true;
+                            cx.notify();
+                        })))
+                        .child(opt_row("upd-f-Bookmarked", "Bookmarked", self.updates_filter == UpdatesFilter::Bookmarked).on_click(cx.listener(|this, _, _, cx| {
+                            this.updates_filter = if this.updates_filter == UpdatesFilter::Bookmarked { UpdatesFilter::All } else { UpdatesFilter::Bookmarked };
+                            this.upd_filters_open = false;
+                            this.upd_filters_closed = Some(Instant::now());
+                            this.preserve_updates_scroll = false;
+                            this.relayout = true;
+                            cx.notify();
+                        })))
+                        .child(div().my(u(4.)).h(px(1.)).bg(rgb(theme::rule())))
+                        .child(
+                            div()
+                                .px(u(8.))
+                                .py(u(5.))
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(u(8.))
+                                .child(div().text_size(u(12.5)).text_color(rgb(theme::body())).child("Hide excluded"))
+                                .child(
+                                    crate::ui::toggle_switch("exclude-groups", exclude, None)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.preserve_updates_scroll = true;
+                                            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.show_excluded_updates = exclude));
+                                            cx.notify();
+                                        })),
+                                ),
+                        )
+                        .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                            this.upd_filters_open = false;
+                            this.upd_filters_closed = Some(Instant::now());
+                            cx.notify();
+                        }));
+                        div()
+                            .absolute()
+                            .left_0()
+                            .top(u(32.))
+                            .child(gpui::deferred(gpui::anchored().anchor(gpui::Anchor::TopLeft).snap_to_window_with_margin(u(8.)).child(menu)).with_priority(2))
+                    });
+                    let filters_btn_lbl = if extra_active > 0 {
+                        format!("Filters · {extra_active}")
+                    } else {
+                        "Filters".into()
+                    };
+                    let filters_btn = div()
+                        .relative()
+                        .flex_none()
+                        .child(
+                            crate::ui::action_button_compact(
+                                "upd-filters-btn",
+                                filters_btn_lbl,
+                                if self.upd_filters_open || extra_active > 0 {
+                                    crate::ui::ButtonTone::AccentText
+                                } else {
+                                    crate::ui::ButtonTone::Secondary
+                                },
+                            )
+                            .h(u(30.))
+                            .px(u(11.))
+                            .rounded(u(r_uf.radii.pill))
+                            .child(
+                                gpui::svg()
+                                    .path("icons/chevron.svg")
+                                    .size(u(10.))
+                                    .text_color(rgb(if self.upd_filters_open || extra_active > 0 { theme::accent_text() } else { theme::muted() })),
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let just_closed = this.upd_filters_closed.is_some_and(|t| t.elapsed() < Duration::from_millis(180));
+                                this.skipped_open = false;
+                                this.update_menu_open = false;
+                                this.upd_filters_open = !this.upd_filters_open && !just_closed;
+                                cx.notify();
+                            })),
+                        )
+                        .children(upd_filters_popover);
                     return div()
                         .w_full()
                         .px(u(PAD))
                         .pt(u(crate::ui::TOP_PAD))
-                        .pb(u(6.))
+                        .pb(u(8.))
                         .flex()
                         .flex_col()
                         .gap(u(12.))
@@ -671,49 +816,54 @@ impl Library {
                                 .flex()
                                 .flex_wrap()
                                 .items_center()
+                                .justify_between()
                                 .gap(u(10.))
-                                .child(self.updates_view_switch.render("updates-view", cx.listener(|this, i: &usize, _, cx| {
-                                    this.updates_view_switch.pick(*i);
-                                    let v = [UpdatesView::Compact, UpdatesView::Cards, UpdatesView::Grouped, UpdatesView::Panorama][*i];
-                                    this.updates_view = v;
-                                    this.preserve_updates_scroll = false;
-                                    this.relayout = true;
-                                    this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.updates_view = v.key().into()));
-                                    cx.notify();
-                                })))
                                 .child(
                                     div()
                                         .flex()
                                         .flex_wrap()
                                         .items_center()
-                                        .gap(u(6.))
-                                        .children([
-                                            (UpdatesFilter::All, "All"),
-                                            (UpdatesFilter::Unread, "Unread"),
-                                            (UpdatesFilter::Started, "Started"),
-                                            (UpdatesFilter::Downloaded, "Downloaded"),
-                                            (UpdatesFilter::Bookmarked, "Bookmarked"),
-                                        ].into_iter().map(|(f, label)| {
-                                            crate::ui::filter_chip(SharedString::from(format!("upd-f-{label}")), label, self.updates_filter == f).on_click(cx.listener(move |this, _, _, cx| {
-                                                this.updates_filter = f;
-                                                this.preserve_updates_scroll = false;
-                                                this.relayout = true;
-                                                cx.notify();
-                                            }))
-                                        })),
+                                        .gap(u(9.))
+                                        .child(self.updates_view_switch.render("updates-view", cx.listener(|this, i: &usize, _, cx| {
+                                            this.updates_view_switch.pick(*i);
+                                            let v = [UpdatesView::Compact, UpdatesView::Cards, UpdatesView::Grouped, UpdatesView::Panorama][*i];
+                                            this.updates_view = v;
+                                            this.preserve_updates_scroll = false;
+                                            this.relayout = true;
+                                            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.updates_view = v.key().into()));
+                                            cx.notify();
+                                        })))
+                                        .when(!narrow_tb, |d| d.child(div().w(px(1.)).h(u(18.)).flex_none().bg(rgb(theme::border()))))
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .flex_wrap()
+                                                .items_center()
+                                                .gap(u(5.))
+                                                .children([
+                                                    (UpdatesFilter::All, "All"),
+                                                    (UpdatesFilter::Unread, "Unread"),
+                                                    (UpdatesFilter::Downloaded, "Downloaded"),
+                                                ].into_iter().map(|(f, label)| {
+                                                    crate::ui::filter_chip(SharedString::from(format!("upd-f-{label}")), label, self.updates_filter == f)
+                                                        .h(u(30.))
+                                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                                            this.updates_filter = f;
+                                                            this.preserve_updates_scroll = false;
+                                                            this.relayout = true;
+                                                            cx.notify();
+                                                        }))
+                                                }))
+                                                .child(filters_btn),
+                                        ),
                                 )
                                 .child(
                                     div()
-                                        .ml_auto()
                                         .flex_none()
-                                        .child(
-                                            crate::ui::toggle_switch("exclude-groups", exclude, Some("Filter excluded scanlators".into()))
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.preserve_updates_scroll = true;
-                                                    this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.show_excluded_updates = exclude));
-                                                    cx.notify();
-                                                })),
-                                        ),
+                                        .font_family(crate::fonts::mono())
+                                        .text_size(u(11.))
+                                        .text_color(rgb(theme::faint()))
+                                        .child(live_count_txt),
                                 ),
                         )
                         .into_any_element();
@@ -995,21 +1145,7 @@ impl Library {
             Some(Item::Drops(indices)) => {
                 let w = self.drop_w;
                 let pano = self.updates_view == UpdatesView::Panorama;
-                let row_h = if pano {
-                    (w * 0.56).clamp(130., 210.) + 56.
-                } else {
-                    let max_ch = indices
-                        .iter()
-                        .map(|&i| self.filtered_drop_chapters.get(&i).map_or(self.drops[i].chapters.len(), Vec::len))
-                        .max()
-                        .unwrap_or(1);
-                    match max_ch {
-                        0 | 1 => 104.,
-                        2 => 126.,
-                        3 => 148.,
-                        _ => 168.,
-                    }
-                };
+                let row_h = if pano { 154. } else { 118. };
                 let cards: Vec<AnyElement> = indices
                     .into_iter()
                     .map(|i| {
@@ -3210,7 +3346,9 @@ impl Render for Library {
                 } else {
                     items.extend(matching.into_iter().map(Item::UpdateRow));
                 }
-                updates_tall_hint = if use_dense {
+                updates_tall_hint = if self.width / crate::zoom().max(0.5) < 860. {
+                    58.
+                } else if use_dense {
                     crate::design::resolved().row_height_px.max(34.)
                 } else {
                     48.
@@ -3291,7 +3429,7 @@ impl Render for Library {
                 };
             } else {
                 let avail = self.width / crate::zoom() - 2. * PAD;
-                let cols = ((avail + 12.) / if self.updates_view == UpdatesView::Panorama { 360. } else { 340. }).floor().max(1.) as usize;
+                let cols = ((avail + 12.) / 442.).floor().max(1.) as usize;
                 if width_changed && cols != self.updates_cols {
                     self.settle = SCROLL_SETTLE;
                 }
@@ -3314,11 +3452,7 @@ impl Render for Library {
                         items.push(Item::Drops(chunk.to_vec()));
                     }
                 }
-                updates_tall_hint = if self.updates_view == UpdatesView::Panorama {
-                    (self.drop_w * 0.56).clamp(130., 210.) + 68.
-                } else {
-                    136.
-                };
+                updates_tall_hint = if self.updates_view == UpdatesView::Panorama { 166. } else { 130. };
             }
             if self.updates_total_available > self.updates.len() {
                 items.push(Item::LoadMoreUpdates(self.updates_total_available - self.updates.len()));
@@ -3821,9 +3955,10 @@ impl Render for Library {
         let (top_bulk, bot_bulk) = if top_strip { (bulk_el, None) } else { (None, bulk_el) };
         let top = self.list.logical_scroll_top();
         let top_ix = top.item_ix;
-        if top_ix > 0 && (self.skipped_open || self.update_menu_open) {
+        if top_ix > 0 && (self.skipped_open || self.update_menu_open || self.upd_filters_open) {
             self.skipped_open = false;
             self.update_menu_open = false;
+            self.upd_filters_open = false;
         }
         let sticky_day = if self.updates_page && use_day_headers {
             if top_ix > 0 && !matches!(self.items.get(top_ix), Some(Item::LoadMoreUpdates(_))) {
@@ -4083,5 +4218,21 @@ mod tests {
         assert_eq!(drop_open_target(&s, &[0, 1, 2], &read), Some(1), "Ch. 2 unread comes before Ch. 3");
         let all_read = [true, true, true];
         assert_eq!(drop_open_target(&s, &[0, 1, 2], &all_read), Some(0), "newest overall when all read");
+    }
+
+    #[test]
+    fn drop_display_chapter_picks_newest_unread_by_number() {
+        let mut s = Series::new("1".into(), "S".into(), serde_json::json!({ "url": "/m" }));
+        s.chapters = Arc::new(vec![
+            serde_json::json!({ "url": "/c3", "chapterNumber": 3.0, "dateUpload": 300 }),
+            serde_json::json!({ "url": "/c2", "chapterNumber": 2.0, "dateUpload": 200 }),
+            serde_json::json!({ "url": "/c1", "chapterNumber": 1.0, "dateUpload": 100 }),
+        ]);
+        let read = [false, false, true];
+        assert_eq!(drop_display_chapter(&s, &[0, 1, 2], &read), Some(0), "Ch. 3 newest unread shown");
+        let latest_read = [true, false, false];
+        assert_eq!(drop_display_chapter(&s, &[0, 1, 2], &latest_read), Some(1), "Ch. 2 newest unread when Ch. 3 read");
+        let all_read = [true, true, true];
+        assert_eq!(drop_display_chapter(&s, &[0, 1, 2], &all_read), Some(0), "newest overall when all read");
     }
 }

@@ -97,6 +97,13 @@ impl Library {
         cx.emit(OpenManga { source, manga: s.manga.clone() });
     }
 
+    pub(super) fn open_chapters(&mut self, ix: usize, cx: &mut Context<Self>) {
+        self.hold(Some(ix));
+        let s = &self.series[ix];
+        let source = self.registry.read(cx).source_or_saved(&s.source, &s.source_name);
+        cx.emit(OpenMangaChapters(OpenManga { source, manga: s.manga.clone() }));
+    }
+
     pub(super) fn menu(&self, ix: usize, at: Point<Pixels>, cx: &mut Context<Self>) {
         let s = &self.series[ix];
         let source = self.registry.read(cx).source_or_saved(&s.source, &s.source_name);
@@ -148,6 +155,7 @@ impl Library {
         self.filter_open = false;
         self.group_open = false;
         self.update_menu_open = false;
+        self.upd_filters_open = false;
         self.skipped_open = false;
         self.bulk_cat_open = false;
         self.bulk_more_open = false;
@@ -195,12 +203,13 @@ impl Library {
             cx.notify();
             return true;
         }
-        if self.sort_open || self.display_open || self.filter_open || self.group_open || self.update_menu_open || self.skipped_open || self.bulk_cat_open || self.bulk_more_open || self.tools_open {
+        if self.sort_open || self.display_open || self.filter_open || self.group_open || self.update_menu_open || self.upd_filters_open || self.skipped_open || self.bulk_cat_open || self.bulk_more_open || self.tools_open {
             self.sort_open = false;
             self.display_open = false;
             self.filter_open = false;
             self.group_open = false;
             self.update_menu_open = false;
+            self.upd_filters_open = false;
             self.skipped_open = false;
             self.bulk_cat_open = false;
             self.bulk_more_open = false;

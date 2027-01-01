@@ -641,7 +641,7 @@ impl MangaView {
                     .unwrap_or_else(|| ch["name"].as_str().unwrap_or("Chapter").to_string()).into();
                 let (rel_ts, date_fmt) = {
                     let p = self.store.read(cx).prefs();
-                    (p.relative_timestamps, p.date_format.clone())
+                    (p.use_relative_timestamps(), p.date_format.clone())
                 };
                 let date = ch["dateUpload"]
                     .as_i64()

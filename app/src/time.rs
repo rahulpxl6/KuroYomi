@@ -116,11 +116,27 @@ pub fn format_date(ms: i64, relative: bool, fmt: &str) -> String {
     if relative {
         let now = crate::store::now_ms();
         let diff = now.saturating_sub(ms);
-        // Days 0..13 use the unified relative ladder (`4h ago` -> `Yesterday` -> `6 days ago` -> `1 week ago`);
-        // day 14+ formats with the user's `date_fmt` instead of falling back to hardcoded ISO `ymd()`.
-        if (0..14 * 86_400_000).contains(&diff) {
-            return crate::store::ago(ms, now);
+        // Days 0..13 use the unified relative ladder aligned to local calendar days so items under
+        // `WED 30 DEC` never say `"Yesterday"`; day 14+ uses `date_fmt` (defaulting to `"short"`).
+        if (-300_000..14 * 86_400_000).contains(&diff) {
+            let clamped = ms.min(now);
+            let mins = (now - clamped).max(0) / 60_000;
+            let day_diff = local_day(now) - local_day(clamped);
+            if mins < 1 {
+                return "just now".into();
+            } else if mins < 60 {
+                return format!("{mins} min ago");
+            } else if day_diff <= 0 {
+                return format!("{}h ago", mins / 60);
+            } else if day_diff == 1 {
+                return "Yesterday".into();
+            } else if day_diff < 7 {
+                return format!("{day_diff} days ago");
+            } else if day_diff < 14 {
+                return "1 week ago".into();
+            }
         }
+        return format_iso_date(&ymd(ms), if fmt.is_empty() { "short" } else { fmt });
     }
     format_iso_date(&ymd(ms), fmt)
 }
@@ -166,7 +182,10 @@ mod tests {
     fn format_date_uses_week_ladder_then_requested_format() {
         let now = crate::store::now_ms();
         assert_eq!(super::format_date(now - 9 * 86_400_000, true, "short"), "1 week ago");
+        assert_eq!(super::format_date(now - 2 * 86_400_000, true, ""), "2 days ago");
         let old = super::format_date(now - 20 * 86_400_000, true, "short");
         assert!(!old.contains('-'), "expected short date after 14 days, got {old}");
+        let old_default = super::format_date(now - 20 * 86_400_000, true, "");
+        assert!(!old_default.contains('-'), "expected short date for empty fmt when relative, got {old_default}");
     }
 }

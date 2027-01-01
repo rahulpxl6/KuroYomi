@@ -93,6 +93,26 @@ pub(super) fn drop_open_target(s: &Series, chapters: &[usize], read: &[bool]) ->
         })
 }
 
+/// Picks the newest unread chapter by `(chapterNumber, dateUpload)` (or newest overall if all read)
+/// so Updates Cards, Grouped, and Panorama all display the same headline chapter (`Lab v2` `target=newest`).
+pub(super) fn drop_display_chapter(s: &Series, chapters: &[usize], read: &[bool]) -> Option<usize> {
+    let key = |ci: usize| {
+        let c = &s.chapters[ci];
+        let num = crate::migrate::chapter_number(c).unwrap_or(-1.);
+        let at = c["dateUpload"].as_i64().unwrap_or(0);
+        (num, at, ci)
+    };
+    let pick_max = |iter: Box<dyn Iterator<Item = usize> + '_>| {
+        iter.max_by(|&a, &b| {
+            let (na, da, ia) = key(a);
+            let (nb, db, ib) = key(b);
+            na.total_cmp(&nb).then_with(|| da.cmp(&db)).then_with(|| ib.cmp(&ia))
+        })
+    };
+    pick_max(Box::new(chapters.iter().copied().filter(|&ci| !read.get(ci).copied().unwrap_or(false))))
+        .or_else(|| pick_max(Box::new(chapters.iter().copied())))
+}
+
 pub struct Resume {
     pub source: Source,
     pub manga: Value,
@@ -106,6 +126,8 @@ use crate::Source;
 pub struct GoBrowse;
 
 pub struct GoLibrarySettings;
+
+pub struct OpenMangaChapters(pub crate::browse::OpenManga);
 
 pub struct BulkMigrate(pub Vec<Series>);
 

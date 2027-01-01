@@ -464,7 +464,7 @@ impl MangaView {
         p.library_options.series_chapter_sorts.get(&skey).hash(&mut h);
         p.library_options.series_scan_include.get(&skey).hash(&mut h);
         p.chapter_numbers.hash(&mut h);
-        p.relative_timestamps.hash(&mut h);
+        p.use_relative_timestamps().hash(&mut h);
         p.date_format.hash(&mut h);
         p.scanlator_display.hash(&mut h);
         p.adaptive_accent.hash(&mut h);

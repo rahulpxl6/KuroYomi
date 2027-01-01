@@ -274,7 +274,7 @@ impl MangaView {
             let when = ch["dateUpload"]
                 .as_i64()
                 .filter(|d| *d > 0)
-                .map(|d| format_date(d, p.relative_timestamps, &p.date_format))
+                .map(|d| format_date(d, p.use_relative_timestamps(), &p.date_format))
                 .unwrap_or_default();
             Some((latest_ix, name, when))
         }).flatten();

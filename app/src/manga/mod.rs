@@ -68,6 +68,7 @@ pub struct MangaView {
     select_mode: bool,
     selected_urls: std::collections::BTreeSet<String>,
     last_selected_row: Option<usize>,
+    pub pending_scroll_chapters: bool,
     copied_title: bool,
     copied_title_gen: u64,
     copied_share_gen: u64,
@@ -394,6 +395,7 @@ impl MangaView {
             select_mode: false,
             selected_urls: Default::default(),
             last_selected_row: None,
+            pending_scroll_chapters: false,
             copied_title: false,
             copied_title_gen: 0,
             copied_share_gen: 0,
@@ -605,6 +607,10 @@ impl Render for MangaView {
             self.list = self.list.clone().with_uniform_item_height(u(56.));
         }
         self.list.remeasure();
+        if self.pending_scroll_chapters && items.len() > 2 {
+            self.pending_scroll_chapters = false;
+            self.list.scroll_to(gpui::ListOffset { item_ix: 2, offset_in_item: gpui::px(0.) });
+        }
         self.items = items;
         let this = cx.entity();
         let menu = self.row_menu(cx);
