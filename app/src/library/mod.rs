@@ -126,6 +126,7 @@ pub struct Library {
     category: Option<i64>,
     dynamic_cat: Option<i64>,
     smart_open: bool,
+    smart_edit_id: Option<i64>,
     smart_scroll: ScrollHandle,
     presets_scroll: ScrollHandle,
     smart_name: Entity<TextInput>,
@@ -388,6 +389,8 @@ impl Library {
                 }
             }).detach();
         }
+        cx.observe(&smart_query, |_, _, cx| cx.notify()).detach();
+        cx.observe(&smart_name, |_, _, cx| cx.notify()).detach();
         cx.subscribe(&preset_name, |this, _, ev: &InputEvent, cx| {
             if matches!(ev, InputEvent::Submit) {
                 this.save_view_preset(cx);
@@ -400,6 +403,7 @@ impl Library {
             category: start_on,
             dynamic_cat: None,
             smart_open: false,
+            smart_edit_id: None,
             smart_name,
             smart_query,
             smart_err: String::new(),
@@ -1293,6 +1297,9 @@ impl Library {
                             .child("+ Smart")
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.smart_err.clear();
+                                this.smart_edit_id = None;
+                                this.smart_name.update(cx, |i, cx| i.clear(cx));
+                                this.smart_query.update(cx, |i, cx| i.clear(cx));
                                 this.smart_open = true;
                                 this.smart_name.update(cx, |i, cx| i.focus(window, cx));
                                 cx.notify();
@@ -3682,29 +3689,130 @@ impl Render for Library {
         });
         let smart_modal = self.smart_open.then(|| {
             let existing = self.store.read(cx).prefs().library_options.dynamic_categories.clone();
+            let editing_id = self.smart_edit_id;
+            let live_q = self.smart_query.read(cx).text.trim().to_string();
+            let live_status: (String, u32) = if live_q.is_empty() {
+                let total_vis = {
+                    let store = self.store.read(cx);
+                    self.series[..self.library_len]
+                        .iter()
+                        .filter(|s| store.is_visible(crate::store::Area::Library, s, self.show_hidden_cats))
+                        .count()
+                };
+                (format!("All {total_vis} series"), theme::faint())
+            } else if let Err(err) = options::validate_smart_query(&live_q) {
+                (err, theme::danger_text())
+            } else {
+                let store = self.store.read(cx);
+                let matched = self.series[..self.library_len]
+                    .iter()
+                    .filter(|s| store.is_visible(crate::store::Area::Library, s, self.show_hidden_cats))
+                    .filter(|s| options::matches_smart_query_ov(s, store.override_for(&s.source, s.url()), &live_q))
+                    .count();
+                let lbl = if matched == 1 {
+                    "1 series matches".to_string()
+                } else {
+                    format!("{matched} series match")
+                };
+                (lbl, if matched > 0 { theme::accent_text() } else { theme::muted() })
+            };
+            let tokens: &[&str] = &[
+                "status:ongoing",
+                "status:completed",
+                "genre:",
+                "src:",
+                "tracked:yes",
+                "author:",
+                "artist:",
+                "&&",
+                "||",
+                "!",
+            ];
+            let r_sm = crate::design::resolved();
             crate::ui::modal_backdrop("smart-modal")
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.smart_open = false;
+                    this.smart_edit_id = None;
                     this.smart_err.clear();
                     cx.notify();
                 }))
                 .child(
-                    crate::ui::modal_shell_frame("smart-dialog", 420.)
+                    crate::ui::modal_shell_frame("smart-dialog", 480.)
                         .on_click(|_, _, cx| cx.stop_propagation())
                         .child(crate::ui::modal_header(
-                            "Dynamic smart categories",
+                            if editing_id.is_some() { "Edit smart category" } else { "Dynamic smart categories" },
                             "smart-header-close",
                             cx.listener(|this, _, _, cx| {
                                 this.smart_open = false;
+                                this.smart_edit_id = None;
                                 this.smart_err.clear();
                                 cx.notify();
                             }),
                         ))
-                        .child(div().text_size(u(12.)).text_color(rgb(theme::muted())).child("Auto-populated shelves using Library query syntax (&&, ||, !, genre:, status:, src:, tracked:, author:, artist:)."))
+                        .child(div().text_size(u(12.)).text_color(rgb(theme::muted())).child("Auto-populated shelves using Library query syntax."))
                         .child(div().font_family(crate::fonts::mono()).text_size(u(10.5)).text_color(rgb(theme::faint())).child("NAME"))
                         .child(self.smart_name.clone())
-                        .child(div().font_family(crate::fonts::mono()).text_size(u(10.5)).text_color(rgb(theme::faint())).child("QUERY"))
+                        .child(
+                            div()
+                                .w_full()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(u(8.))
+                                .child(div().font_family(crate::fonts::mono()).text_size(u(10.5)).text_color(rgb(theme::faint())).child("QUERY"))
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .font_family(crate::fonts::sans())
+                                        .text_size(u(11.5))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(rgb(live_status.1))
+                                        .child(live_status.0),
+                                ),
+                        )
                         .child(self.smart_query.clone())
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .gap(u(4.))
+                                .children(tokens.iter().copied().enumerate().map(|(ti, tok)| {
+                                    div()
+                                        .id(("smart-tok", ti))
+                                        .px(u(7.))
+                                        .h(u(22.))
+                                        .rounded(u(r_sm.radii.btn))
+                                        .bg(theme::with_alpha(theme::text(), 0x0C))
+                                        .when(r_sm.edge_style != crate::design::EdgeStyle::SolidFill, |d| {
+                                            d.border_1().border_color(theme::with_alpha(theme::text(), 0x22))
+                                        })
+                                        .flex()
+                                        .items_center()
+                                        .font_family(crate::fonts::mono())
+                                        .text_size(u(10.5))
+                                        .text_color(rgb(theme::muted()))
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(rgb(theme::hover())).text_color(rgb(theme::text())))
+                                        .child(tok)
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.smart_err.clear();
+                                            this.smart_query.update(cx, |i, cx| {
+                                                let cur = i.text.clone();
+                                                let needs_space = !cur.is_empty()
+                                                    && !cur.ends_with(|c: char| c.is_whitespace() || c == '(' || c == '!');
+                                                let next = if needs_space {
+                                                    format!("{cur} {tok}")
+                                                } else {
+                                                    format!("{cur}{tok}")
+                                                };
+                                                i.set_text(next, cx);
+                                                i.focus(window, cx);
+                                            });
+                                            cx.notify();
+                                        }))
+                                })),
+                        )
                         .when(!self.smart_err.is_empty(), |d| d.child(div().text_size(u(12.)).text_color(rgb(theme::danger_text())).child(self.smart_err.clone())))
                         .when(existing.is_empty(), |d| {
                             d.child(
@@ -3728,7 +3836,7 @@ impl Render for Library {
                                         div()
                                             .id("smart-list")
                                             .track_scroll(&self.smart_scroll)
-                                            .max_h(u(260.))
+                                            .max_h(u(240.))
                                             .overflow_y_scroll()
                                             .pr(u(14.))
                                             .flex()
@@ -3736,10 +3844,15 @@ impl Render for Library {
                                             .gap(u(6.))
                                             .children(existing.into_iter().map(|dc| {
                                         let del_id = dc.id;
+                                        let edit_id = dc.id;
+                                        let edit_name = dc.name.clone();
+                                        let edit_query = dc.query.clone();
+                                        let is_editing = editing_id == Some(dc.id);
                                         div()
                                             .flex()
                                             .items_center()
-                                            .gap(u(8.))
+                                            .gap(u(6.))
+                                            .when(is_editing, |d| d.px(u(6.)).py(u(4.)).rounded(u(r_sm.radii.btn)).bg(theme::wash_rgba(theme::accent())))
                                             .child(
                                                 div()
                                                     .flex_1()
@@ -3760,6 +3873,25 @@ impl Render for Library {
                                                             .child(div().min_w_0().truncate().text_size(u(13.)).font_weight(FontWeight::MEDIUM).child(dc.name)),
                                                     )
                                                     .child(div().truncate().font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(theme::faint())).child(dc.query)),
+                                            )
+                                            .child(
+                                                crate::ui::action_button_compact(
+                                                    SharedString::from(format!("smart-edit-{edit_id}")),
+                                                    "Edit",
+                                                    if is_editing { crate::ui::ButtonTone::AccentText } else { crate::ui::ButtonTone::Secondary },
+                                                )
+                                                .on_click(cx.listener(move |this, _, window, cx| {
+                                                    this.smart_edit_id = Some(edit_id);
+                                                    this.smart_err.clear();
+                                                    let n = edit_name.clone();
+                                                    let q = edit_query.clone();
+                                                    this.smart_name.update(cx, |i, cx| {
+                                                        i.set_text(n, cx);
+                                                        i.focus(window, cx);
+                                                    });
+                                                    this.smart_query.update(cx, |i, cx| i.set_text(q, cx));
+                                                    cx.notify();
+                                                })),
                                             )
                                             .child({
                                                 let key = format!("smart:{del_id}");
@@ -3792,6 +3924,11 @@ impl Render for Library {
                                                     if this.dynamic_cat == Some(del_id) {
                                                         this.dynamic_cat = None;
                                                     }
+                                                    if this.smart_edit_id == Some(del_id) {
+                                                        this.smart_edit_id = None;
+                                                        this.smart_name.update(cx, |i, cx| i.clear(cx));
+                                                        this.smart_query.update(cx, |i, cx| i.clear(cx));
+                                                    }
                                                     this.built_view = None;
                                                     this.relayout = true;
                                                     cx.notify();
@@ -3808,7 +3945,19 @@ impl Render for Library {
                                 .flex()
                                 .justify_end()
                                 .gap(u(8.))
-                                .child(crate::ui::action_button("smart-save", "Add category", crate::ui::ButtonTone::Primary).on_click(cx.listener(|this, _, _, cx| {
+                                .child(crate::ui::action_button("smart-cancel", "Cancel", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
+                                    this.smart_open = false;
+                                    this.smart_edit_id = None;
+                                    this.smart_err.clear();
+                                    this.smart_name.update(cx, |i, cx| i.clear(cx));
+                                    this.smart_query.update(cx, |i, cx| i.clear(cx));
+                                    cx.notify();
+                                })))
+                                .child(crate::ui::action_button(
+                                    "smart-save",
+                                    if editing_id.is_some() { "Save changes" } else { "Add category" },
+                                    crate::ui::ButtonTone::Primary,
+                                ).on_click(cx.listener(|this, _, _, cx| {
                                     this.save_smart_category(cx);
                                 }))),
                         )

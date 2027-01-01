@@ -374,46 +374,104 @@ impl MangaView {
         cx.notify();
     }
 
+    pub(super) fn chapter_undo_banner(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let undo = self.ch_undo.as_ref()?;
+        let msg = undo.label.clone();
+        let seq = undo.seq;
+        let top_strip = crate::ui::is_bulk_dock_top_strip(&crate::design::resolved());
+        let bottom = if self.select_mode && !top_strip { 66. } else { 16. };
+        let r = crate::design::resolved();
+        let undo_btn = crate::ui::action_button_compact("ch-undo-btn", "Undo", crate::ui::ButtonTone::AccentText)
+            .on_click(cx.listener(|this, _, _, cx| this.undo_chapter_mark(cx)))
+            .into_any_element();
+        let dismiss_btn = div()
+            .id("ch-undo-dismiss")
+            .flex_none()
+            .size(u(24.))
+            .rounded(u(r.radii.pill))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .hover(|s| s.bg(rgb(theme::hover())))
+            .child(gpui::svg().path("icons/close.svg").size(u(12.)).text_color(rgb(theme::muted())))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.ch_undo = None;
+                this.ch_undo_task = None;
+                cx.notify();
+            }))
+            .into_any_element();
+        Some(
+            div()
+                .absolute()
+                .bottom(u(bottom))
+                .left(u(14.))
+                .right(u(14.))
+                .flex()
+                .justify_center()
+                .child(
+                    div()
+                        .occlude()
+                        .max_w(u(420.))
+                        .w_full()
+                        .shadow_lg()
+                        .rounded(u(r.radii.ctrl))
+                        .child(crate::ui::undo_banner(
+                            "chapter",
+                            msg,
+                            Some((SharedString::from(format!("ch-undo-cd-{seq}")), crate::store::UNDO_FOR)),
+                            undo_btn,
+                            dismiss_btn,
+                        )),
+                )
+                .into_any_element(),
+        )
+    }
+
     pub(super) fn chapter_bulk_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.select_mode {
             return None;
         }
         let n = self.selected_urls.len();
         let top_strip = crate::ui::is_bulk_dock_top_strip(&crate::design::resolved());
+        let show_all_none = self.expanded || n == 0;
         let dock = crate::ui::bulk_dock("chapter-bulk-bar")
-                .when(!top_strip, |d| {
-                    d.absolute()
-                        .bottom(u(14.))
-                        .left(u(14.))
-                        .right(u(14.))
-                })
-                .gap(u(6.))
+                .px(u(if self.expanded { 12. } else { 8. }))
+                .py(u(if self.expanded { 8. } else { 6. }))
+                .gap(u(if self.expanded { 6. } else { 4. }))
                 .child(mono(div()).px(u(4.)).text_size(u(11.)).text_color(rgb(theme::accent_text())).child(format!("{n} selected")))
-                .child(crate::ui::action_button_compact("ch-sel-all", "All", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
-                    for &i in &this.rows {
-                        this.selected_urls.insert(this.state_key_of(i));
-                    }
-                    cx.notify();
-                })))
-                .when(n > 0, |d| {
-                    d.child(crate::ui::action_button_compact("ch-sel-none", "None", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
+                .when(show_all_none, |d| {
+                    d.child(crate::ui::action_button_compact("ch-sel-all", "All", crate::ui::ButtonTone::Secondary).px(u(8.)).on_click(cx.listener(|this, _, _, cx| {
+                        for &i in &this.rows {
+                            this.selected_urls.insert(this.state_key_of(i));
+                        }
+                        cx.notify();
+                    })))
+                })
+                .when(self.expanded && n > 0, |d| {
+                    d.child(crate::ui::action_button_compact("ch-sel-none", "None", crate::ui::ButtonTone::Secondary).px(u(8.)).on_click(cx.listener(|this, _, _, cx| {
                         this.selected_urls.clear();
                         this.last_selected_row = None;
                         cx.notify();
                     })))
                 })
                 .when(n > 0, |d| {
-                    d.child(crate::ui::action_button_compact("ch-sel-read", "Read", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
+                    let bp = if self.expanded { 10. } else { 7. };
+                    d.child(crate::ui::action_button_compact("ch-sel-read", "Read", crate::ui::ButtonTone::Secondary).px(u(bp)).on_click(cx.listener(|this, _, _, cx| {
                         let urls: Vec<String> = this.selected_urls.iter().cloned().collect();
-                        this.mark(&urls, true, cx);
+                        let count = urls.len();
+                        let lbl = format!("Marked {count} {} read.", if count == 1 { "chapter" } else { "chapters" });
+                        this.mark_with_undo(&urls, true, lbl, cx);
                         this.clear_chapter_selection(cx);
                     })))
-                    .child(crate::ui::action_button_compact("ch-sel-unread", "Unread", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
+                    .child(crate::ui::action_button_compact("ch-sel-unread", "Unread", crate::ui::ButtonTone::Secondary).px(u(bp)).on_click(cx.listener(|this, _, _, cx| {
                         let urls: Vec<String> = this.selected_urls.iter().cloned().collect();
-                        this.mark(&urls, false, cx);
+                        let count = urls.len();
+                        let lbl = format!("Marked {count} {} unread.", if count == 1 { "chapter" } else { "chapters" });
+                        this.mark_with_undo(&urls, false, lbl, cx);
                         this.clear_chapter_selection(cx);
                     })))
-                    .child(crate::ui::action_button_compact("ch-sel-bm", "Bookmark", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
+                    .child(crate::ui::action_button_compact("ch-sel-bm", "Bookmark", crate::ui::ButtonTone::Secondary).px(u(bp)).on_click(cx.listener(|this, _, _, cx| {
                         let urls: Vec<String> = this.selected_urls.iter().cloned().collect();
                         this.edit(cx, |s| {
                             for u in &urls {
@@ -423,14 +481,14 @@ impl MangaView {
                         this.clear_chapter_selection(cx);
                     })))
                     .when(self.source.installed && !self.local, |d| {
-                        d.child(crate::ui::action_button_compact("ch-sel-dl", "Download", crate::ui::ButtonTone::Primary).on_click(cx.listener(|this, _, _, cx| {
+                        d.child(crate::ui::action_button_compact("ch-sel-dl", "Download", crate::ui::ButtonTone::Primary).px(u(bp)).on_click(cx.listener(|this, _, _, cx| {
                             let rows = this.selected_indices();
                             this.download(rows, cx);
                             this.clear_chapter_selection(cx);
                         })))
                     })
                     .when(self.selected_indices().iter().any(|&i| self.is_downloaded(i)), |d| {
-                        d.child(crate::ui::confirm_button_compact("ch-sel-del", "Delete dl", "Confirm?", self.confirm_action == Some("ch-sel-del")).on_click(cx.listener(|this, _, _, cx| {
+                        d.child(crate::ui::confirm_button_compact("ch-sel-del", if self.expanded { "Delete downloads" } else { "Delete" }, "Confirm delete?", self.confirm_action == Some("ch-sel-del")).px(u(bp)).on_click(cx.listener(|this, _, _, cx| {
                         if this.confirm_action != Some("ch-sel-del") {
                             this.arm_confirm("ch-sel-del", cx);
                             return;
@@ -460,48 +518,209 @@ impl MangaView {
                         })))
                     })
                 })
-                .child(crate::ui::action_button_compact("ch-sel-done", "Done", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| this.clear_chapter_selection(cx))));
-        Some(dock.into_any_element())
+                .child(crate::ui::action_button_compact("ch-sel-done", "Done", crate::ui::ButtonTone::Ghost).px(u(if self.expanded { 10. } else { 6. })).on_click(cx.listener(|this, _, _, cx| this.clear_chapter_selection(cx))));
+        if top_strip {
+            return Some(dock.into_any_element());
+        }
+        Some(
+            div()
+                .absolute()
+                .bottom(u(14.))
+                .left(u(14.))
+                .right(u(14.))
+                .flex()
+                .justify_center()
+                .child(dock)
+                .into_any_element(),
+        )
     }
 
-    pub(super) fn row_menu(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn row_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (key, at) = self.row_menu.clone()?;
         let Some(i) = self.visible_index_for_key(&key) else {
             self.row_menu = None;
+            self.row_menu_idx = None;
+            self.row_menu_pending_focus = false;
             return None;
         };
         let read = self.read.get(i).copied().unwrap_or(false);
         let bookmarked = self.bookmarks.contains(&key);
         let oldest_first = self.visible_is_oldest_first();
         let older = if oldest_first { i } else { self.visible.len().saturating_sub(i + 1) };
-        let r_menu = crate::design::resolved();
-        let item_h = crate::ui::context_item_height(&r_menu);
-        let item = |id: &'static str, label: String| {
-            div()
-                .id(id)
-                .h(u(item_h))
-                .px(u(10.))
-                .rounded(u(r_menu.radii.btn))
-                .flex()
-                .items_center()
-                .text_size(u(12.5))
-                .cursor_pointer()
-                .hover(|s| s.bg(rgb(theme::hover())))
-                .child(label)
+        let url = self.url_of(i);
+        let sid = crate::store::effective_chapter_source(&self.source.id, &self.visible[i]).to_owned();
+        let has_job = crate::downloads::get(cx).read(cx).has_job(&sid, &url);
+        let is_dl = !has_job && self.is_downloaded(i);
+        let can_dl = !has_job && !is_dl && self.registry.read(cx).source_for_chapter(&self.source, &self.visible[i]).installed;
+        #[derive(Clone, Copy)]
+        enum RowCmd {
+            Mark,
+            MarkOlder,
+            Bookmark,
+            CancelDl,
+            DeleteDl,
+            Download,
+        }
+        let mut cmds: Vec<RowCmd> = vec![RowCmd::Mark];
+        if older > 0 {
+            cmds.push(RowCmd::MarkOlder);
+        }
+        cmds.push(RowCmd::Bookmark);
+        if has_job {
+            cmds.push(RowCmd::CancelDl);
+        } else if is_dl {
+            cmds.push(RowCmd::DeleteDl);
+        } else if can_dl {
+            cmds.push(RowCmd::Download);
+        }
+        if self.row_menu_pending_focus {
+            self.row_menu_pending_focus = false;
+            self.row_menu_focus.focus(window, cx);
+        }
+        let focused = self.row_menu_idx;
+        let cmd_pos = |target: RowCmd| cmds.iter().position(|c| std::mem::discriminant(c) == std::mem::discriminant(&target));
+        let item = |id: &'static str, icon: &'static str, label: String, danger: bool, target: RowCmd| {
+            let active = focused.is_some() && cmd_pos(target) == focused;
+            let base = crate::ui::context_menu_item(id, Some(icon), label, None, danger);
+            crate::ui::apply_menu_focus(base, active, danger)
         };
         let (k_mark, k_older, k_bm, k_dl) = (key.clone(), key.clone(), key.clone(), key.clone());
+        let (k_mark_kb, k_older_kb, k_bm_kb, k_dl_kb) = (key.clone(), key.clone(), key.clone(), key.clone());
+        let (cancel_sid_kb, cancel_url_kb) = (sid.clone(), url.clone());
+        let cmds_kb = cmds.clone();
+        let armed_del = self.confirm_action == Some("row-dl-del");
         let menu = crate::ui::context_menu_shell("chapter-actions")
-            .w(u(230.))
-            .child(item("mark", if read { "Mark as unread".into() } else { "Mark as read".into() }).on_click(cx.listener(move |this, _, _, cx| {
+            .track_focus(&self.row_menu_focus)
+            .w(u(240.))
+            .on_key_down(cx.listener(move |this, ev: &gpui::KeyDownEvent, _, cx| {
+                let len = cmds_kb.len();
+                if len == 0 {
+                    return;
+                }
+                match ev.keystroke.key.as_str() {
+                    "down" => {
+                        this.row_menu_idx = Some(this.row_menu_idx.map_or(0, |idx| (idx + 1) % len));
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                    "up" => {
+                        this.row_menu_idx = Some(this.row_menu_idx.map_or(len - 1, |idx| (idx + len - 1) % len));
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                    "home" => {
+                        this.row_menu_idx = Some(0);
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                    "end" => {
+                        this.row_menu_idx = Some(len - 1);
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                    "escape" => {
+                        this.row_menu = None;
+                        this.row_menu_idx = None;
+                        if this.confirm_action == Some("row-dl-del") {
+                            this.confirm_action = None;
+                            this.confirm_task = None;
+                        }
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                    "enter" => {
+                        let Some(idx) = this.row_menu_idx.filter(|&x| x < len) else { return };
+                        cx.stop_propagation();
+                        match cmds_kb[idx] {
+                            RowCmd::Mark => {
+                                this.row_menu = None;
+                                this.row_menu_idx = None;
+                                if this.visible_index_for_key(&k_mark_kb).is_none() {
+                                    return cx.notify();
+                                }
+                                this.mark(std::slice::from_ref(&k_mark_kb), !read, cx);
+                            }
+                            RowCmd::MarkOlder => {
+                                this.row_menu = None;
+                                this.row_menu_idx = None;
+                                let Some(vix) = this.visible_index_for_key(&k_older_kb) else {
+                                    return cx.notify();
+                                };
+                                let keys: Vec<String> = if oldest_first {
+                                    (0..vix).map(|j| this.state_key_of(j)).collect()
+                                } else {
+                                    (vix + 1..this.visible.len()).map(|j| this.state_key_of(j)).collect()
+                                };
+                                let count = keys.len();
+                                this.mark_with_undo(&keys, true, format!("Marked {count} {} read.", if count == 1 { "chapter" } else { "chapters" }), cx);
+                            }
+                            RowCmd::Bookmark => {
+                                this.row_menu = None;
+                                this.row_menu_idx = None;
+                                if this.visible_index_for_key(&k_bm_kb).is_none() {
+                                    return cx.notify();
+                                }
+                                this.edit(cx, |s| s.toggle_bookmark(&k_bm_kb));
+                            }
+                            RowCmd::CancelDl => {
+                                crate::downloads::get(cx).update(cx, |d, cx| d.cancel_key(&cancel_sid_kb, &cancel_url_kb, cx));
+                                this.row_menu = None;
+                                this.row_menu_idx = None;
+                            }
+                            RowCmd::DeleteDl => {
+                                if this.confirm_action != Some("row-dl-del") {
+                                    this.arm_confirm("row-dl-del", cx);
+                                    return;
+                                }
+                                this.confirm_action = None;
+                                this.confirm_task = None;
+                                let Some(vix) = this.visible_index_for_key(&k_dl_kb) else {
+                                    this.row_menu = None;
+                                    this.row_menu_idx = None;
+                                    return cx.notify();
+                                };
+                                let job = this.job(vix, cx);
+                                this.row_menu = None;
+                                this.row_menu_idx = None;
+                                cx.spawn(async move |this, cx| {
+                                    let (tx, rx) = futures::channel::oneshot::channel();
+                                    crate::store::spawn_bg("dl-delete", move || {
+                                        crate::downloads::delete(&job.source, &job.title, &job.chapter);
+                                        let _ = tx.send(());
+                                    });
+                                    let _ = rx.await;
+                                    let _ = this.update(cx, |this, cx| {
+                                        crate::downloads::bump_disk_gen();
+                                        this.store.update(cx, |_, cx| cx.notify());
+                                        this.refresh_downloaded(cx);
+                                    });
+                                }).detach();
+                            }
+                            RowCmd::Download => {
+                                this.row_menu_idx = None;
+                                let Some(vix) = this.visible_index_for_key(&k_dl_kb) else {
+                                    this.row_menu = None;
+                                    return cx.notify();
+                                };
+                                this.download(vec![vix], cx);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }))
+            .child(item("mark", if read { "icons/circle.svg" } else { "icons/check.svg" }, if read { "Mark as unread".into() } else { "Mark as read".into() }, false, RowCmd::Mark).on_click(cx.listener(move |this, _, _, cx| {
                 this.row_menu = None;
+                this.row_menu_idx = None;
                 if this.visible_index_for_key(&k_mark).is_none() {
                     return cx.notify();
                 }
                 this.mark(std::slice::from_ref(&k_mark), !read, cx);
             })))
             .when(older > 0, |d| {
-                d.child(item("mark-older", format!("Mark the {older} before it as read")).on_click(cx.listener(move |this, _, _, cx| {
+                d.child(item("mark-older", "icons/check.svg", format!("Mark the {older} before it as read"), false, RowCmd::MarkOlder).on_click(cx.listener(move |this, _, _, cx| {
                     this.row_menu = None;
+                    this.row_menu_idx = None;
                     let Some(idx) = this.visible_index_for_key(&k_older) else {
                         return cx.notify();
                     };
@@ -510,55 +729,66 @@ impl MangaView {
                     } else {
                         (idx + 1..this.visible.len()).map(|j| this.state_key_of(j)).collect()
                     };
-                    this.mark(&keys, true, cx);
+                    let count = keys.len();
+                    this.mark_with_undo(&keys, true, format!("Marked {count} {} read.", if count == 1 { "chapter" } else { "chapters" }), cx);
                 })))
             })
-            .child(item("bookmark", if bookmarked { "Remove bookmark".into() } else { "Bookmark".into() }).on_click(cx.listener(move |this, _, _, cx| {
+            .child(item("bookmark", "icons/bookmark.svg", if bookmarked { "Remove bookmark".into() } else { "Bookmark".into() }, false, RowCmd::Bookmark).on_click(cx.listener(move |this, _, _, cx| {
                 this.row_menu = None;
+                this.row_menu_idx = None;
                 if this.visible_index_for_key(&k_bm).is_none() {
                     return cx.notify();
                 }
                 this.edit(cx, |s| s.toggle_bookmark(&k_bm));
             })))
             .map(|d| {
-                let url = self.url_of(i);
-                let sid = crate::store::effective_chapter_source(&self.source.id, &self.visible[i]).to_owned();
-                if crate::downloads::get(cx).read(cx).has_job(&sid, &url) {
+                if has_job {
                     let (cancel_sid, cancel_url) = (sid.clone(), url.clone());
-                    d.child(item("cancel-download", "Cancel download".into()).on_click(cx.listener(move |this, _, _, cx| {
+                    d.child(item("cancel-download", "icons/close.svg", "Cancel download".into(), false, RowCmd::CancelDl).on_click(cx.listener(move |this, _, _, cx| {
                         crate::downloads::get(cx).update(cx, |d, cx| d.cancel_key(&cancel_sid, &cancel_url, cx));
                         this.row_menu = None;
+                        this.row_menu_idx = None;
                     })))
-                } else if self.is_downloaded(i) {
+                } else if is_dl {
                     let k_del = k_dl.clone();
+                    let del_el = if armed_del {
+                        crate::ui::context_menu_item_armed("delete-download", Some("icons/trash.svg"), crate::ui::confirm_label("delete"))
+                    } else {
+                        item("delete-download", "icons/trash.svg", "Delete download".into(), true, RowCmd::DeleteDl)
+                    };
                     d.child(div().h(px(1.)).my(u(4.)).bg(rgb(theme::rule())))
-                        .child(
-                            item("delete-download", "Delete download".into())
-                                .text_color(rgb(theme::danger_text()))
-                                .hover(|s| s.bg(theme::wash_rgba(theme::danger())))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                        let Some(idx) = this.visible_index_for_key(&k_del) else {
+                        .child(del_el.on_click(cx.listener(move |this, _, _, cx| {
+                            if this.confirm_action != Some("row-dl-del") {
+                                this.arm_confirm("row-dl-del", cx);
+                                return;
+                            }
+                            this.confirm_action = None;
+                            this.confirm_task = None;
+                            let Some(idx) = this.visible_index_for_key(&k_del) else {
+                                this.row_menu = None;
+                                this.row_menu_idx = None;
+                                return cx.notify();
+                            };
+                            let job = this.job(idx, cx);
                             this.row_menu = None;
-                            return cx.notify();
-                        };
-                        let job = this.job(idx, cx);
-                        this.row_menu = None;
-                        cx.spawn(async move |this, cx| {
-                            let (tx, rx) = futures::channel::oneshot::channel();
-                            crate::store::spawn_bg("dl-delete", move || {
-                                crate::downloads::delete(&job.source, &job.title, &job.chapter);
-                                let _ = tx.send(());
-                            });
-                            let _ = rx.await;
-                            let _ = this.update(cx, |this, cx| {
-                                crate::downloads::bump_disk_gen();
-                                this.store.update(cx, |_, cx| cx.notify());
-                                this.refresh_downloaded(cx);
-                            });
-                        }).detach();
-                    })))
-                } else if self.registry.read(cx).source_for_chapter(&self.source, &self.visible[i]).installed {
-                    d.child(item("download", "Download".into()).on_click(cx.listener(move |this, _, _, cx| {
+                            this.row_menu_idx = None;
+                            cx.spawn(async move |this, cx| {
+                                let (tx, rx) = futures::channel::oneshot::channel();
+                                crate::store::spawn_bg("dl-delete", move || {
+                                    crate::downloads::delete(&job.source, &job.title, &job.chapter);
+                                    let _ = tx.send(());
+                                });
+                                let _ = rx.await;
+                                let _ = this.update(cx, |this, cx| {
+                                    crate::downloads::bump_disk_gen();
+                                    this.store.update(cx, |_, cx| cx.notify());
+                                    this.refresh_downloaded(cx);
+                                });
+                            }).detach();
+                        })))
+                } else if can_dl {
+                    d.child(item("download", "icons/download.svg", "Download".into(), false, RowCmd::Download).on_click(cx.listener(move |this, _, _, cx| {
+                        this.row_menu_idx = None;
                         let Some(idx) = this.visible_index_for_key(&k_dl) else {
                             this.row_menu = None;
                             return cx.notify();
@@ -571,6 +801,12 @@ impl MangaView {
             })
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 this.row_menu = None;
+                this.row_menu_idx = None;
+                this.row_menu_pending_focus = false;
+                if this.confirm_action == Some("row-dl-del") {
+                    this.confirm_action = None;
+                    this.confirm_task = None;
+                }
                 cx.notify();
             }));
         Some(gpui::deferred(gpui::anchored().position(at).snap_to_window_with_margin(u(8.)).child(menu)).with_priority(2).into_any_element())
@@ -614,21 +850,26 @@ impl MangaView {
                     .px(u(PAD))
                     .pt(u(14.))
                     .child(
-                        mono(div())
+                        div()
                             .w_full()
-                            .text_size(u(11.))
-                            .text_color(rgb(theme::faint()))
-                            .flex()
-                            .items_center()
-                            .py_2()
-                            .pl(u(left_pad))
-                            .pr(u(right_pad))
-                            .gap_3()
-                            .border_b_1()
-                            .border_color(rgb(theme::line()))
-                            .when(self.select_mode, |d| d.child(div().flex_none().w(u(16.))))
-                            .child(div().flex_1().child("CHAPTER"))
-                            .child(div().flex_none().w(u(DATE_W)).text_right().child("DATE")),
+                            .when(self.expanded, |d| d.max_w(u(1040.)).mx_auto())
+                            .child(
+                                mono(div())
+                                    .w_full()
+                                    .text_size(u(11.))
+                                    .text_color(rgb(theme::faint()))
+                                    .flex()
+                                    .items_center()
+                                    .py_2()
+                                    .pl(u(left_pad))
+                                    .pr(u(right_pad))
+                                    .gap_3()
+                                    .border_b_1()
+                                    .border_color(rgb(theme::line()))
+                                    .when(self.select_mode, |d| d.child(div().flex_none().w(u(16.))))
+                                    .child(div().flex_1().child("CHAPTER"))
+                                    .child(div().flex_none().w(u(DATE_W)).text_right().child("DATE")),
+                            ),
                     )
                     .into_any_element()
             }
@@ -636,9 +877,8 @@ impl MangaView {
                 let i = self.rows[r];
                 let ch = &self.visible[i];
                 let ch_url = self.url_of(i);
-                let number = self.store.read(cx).prefs().chapter_numbers.then(|| crate::chapter_num::chapter_number(ch)).flatten();
-                let name: SharedString = number.map(|n| format!("Ch. {n}"))
-                    .unwrap_or_else(|| ch["name"].as_str().unwrap_or("Chapter").to_string()).into();
+                let chapter_numbers = self.store.read(cx).prefs().chapter_numbers;
+                let name: SharedString = format_chapter_label(ch, chapter_numbers).into();
                 let (rel_ts, date_fmt) = {
                     let p = self.store.read(cx).prefs();
                     (p.use_relative_timestamps(), p.date_format.clone())
@@ -648,11 +888,12 @@ impl MangaView {
                     .filter(|ms| *ms > 0)
                     .map(|ms| format_date(ms, rel_ts, &date_fmt))
                     .unwrap_or_default();
-                let raw_group = ch["scanlator"].as_str().unwrap_or("");
+                let raw_group = ch["scanlator"].as_str().unwrap_or("").trim();
+                let clean_group = if raw_group.eq_ignore_ascii_case("unknown") { "" } else { raw_group };
                 let base_group = match self.store.read(cx).prefs().scanlator_display.as_str() {
                     "compact" => String::new(),
-                    "title" => raw_group.split_once("] ").map_or(raw_group, |(_, rest)| rest).to_string(),
-                    _ => raw_group.to_string(),
+                    "title" => clean_group.split_once("] ").map_or(clean_group, |(_, rest)| rest).to_string(),
+                    _ => clean_group.to_string(),
                 };
                 let group = match ch["_sourceName"].as_str() {
                     Some(src) if !src.is_empty() && base_group.is_empty() => src.to_string(),
@@ -694,12 +935,11 @@ impl MangaView {
                     crate::downloads::get(cx).read(cx).state(ch_sid, &ch_url),
                     Some(crate::downloads::State::Failed(_))
                 );
+                // Locked Tab 6 Var B: 2px left accent rail ONLY on current/in-progress row (+ red on Failed). Zero dots.
                 let rail = if dl_failed {
                     crate::ui::RowRail::Failed
-                } else if is_current || !read {
-                    crate::ui::RowRail::Unread
-                } else if self.is_downloaded(i) {
-                    crate::ui::RowRail::Saved
+                } else if is_current || partial.is_some() {
+                    crate::ui::RowRail::Active
                 } else {
                     crate::ui::RowRail::None
                 };
@@ -719,7 +959,7 @@ impl MangaView {
                     })
                     .w_full()
                     .flex()
-                    .items_center()
+                    .items_start()
                     .py(u(9.))
                     .pl(u(if r_design.row_status_rail || card_row { 12. } else { 4. }))
                     .pr(u(if card_row { 10. } else { 4. }))
@@ -731,13 +971,17 @@ impl MangaView {
                     .w_full()
                     .px(u(PAD))
                     .child(
+                        div()
+                            .w_full()
+                            .when(self.expanded, |d| d.max_w(u(1040.)).mx_auto())
+                            .child(
                         if card_row {
                             crate::ui::apply_surface_rim(row_el, &r_design, r_design.radii.card)
                         } else {
                             crate::ui::apply_row_rail(row_el, rail, &r_design)
                         }
                             .when(selecting, |d| {
-                                d.child(crate::ui::checkbox(picked, crate::ui::ControlState::Normal))
+                                d.child(div().flex_none().pt(u(2.)).child(crate::ui::checkbox(picked, crate::ui::ControlState::Normal)))
                             })
                             .child(
                                 div()
@@ -748,7 +992,6 @@ impl MangaView {
                                             .flex()
                                             .items_center()
                                             .gap(u(6.))
-                                            .when(!read, |d| d.child(div().flex_none().size(u(6.)).rounded(u(r_design.radii.pill)).bg(rgb(accent))))
                                             .when(bookmarked, |d| d.child(gpui::svg().path("icons/bookmark.svg").flex_none().size(u(12.)).text_color(rgb(accent))))
                                             .child(div().min_w_0().truncate().font_family(crate::fonts::sans()).text_size(u(13.5)).font_weight(FontWeight::MEDIUM).text_color(rgb(if dl_failed { theme::danger_text() } else if read { theme::faint() } else { theme::text() })).child(name)),
                                     )
@@ -765,7 +1008,7 @@ impl MangaView {
                                                 .child(
                                                     div()
                                                         .font_family(crate::fonts::sans())
-                                                        .text_size(u(12.5))
+                                                        .text_size(u(12.))
                                                         .text_color(rgb(theme::faint()))
                                                         .flex()
                                                         .items_center()
@@ -776,19 +1019,26 @@ impl MangaView {
                                         )
                                     }),
                             )
-                            .children(self.download_badge(i, cx))
-                            .child(mono(div()).flex_none().w(u(DATE_W)).text_right().text_color(rgb(if read { theme::faint() } else { theme::muted() })).child(date))
+                            .children(self.download_badge(i, cx).map(|b| div().flex_none().pt(u(0.)).child(b)))
+                            .child(mono(div()).flex_none().pt(u(2.)).w(u(DATE_W)).text_right().text_color(rgb(if read { theme::faint() } else { theme::muted() })).child(date))
                             .when(!selecting, |d| {
-                                let hover_bg = if picked { selection } else { theme::surface() };
+                                let hover_bg = if picked { selection } else if card_row { theme::hover() } else { theme::surface() };
+                                let fade_bg = gpui::linear_gradient(
+                                    90.,
+                                    gpui::linear_color_stop(theme::with_alpha(hover_bg, 0), 0.),
+                                    gpui::linear_color_stop(rgb(hover_bg), 0.34),
+                                );
                                 d.child(
                                     div()
                                         .absolute()
-                                        .right(u(if card_row { 8. } else { 4. }))
+                                        .right(u(if card_row { 6. } else { 2. }))
                                         .top_0()
                                         .bottom_0()
                                         .flex()
                                         .items_center()
-                                        .pl(u(14.))
+                                        .pl(u(36.))
+                                        .pr(u(4.))
+                                        .bg(fade_bg)
                                         .invisible()
                                         .when(open, |q| q.visible())
                                         .group_hover("chapter-row", |s| s.visible())
@@ -797,13 +1047,7 @@ impl MangaView {
                                                 .flex()
                                                 .items_center()
                                                 .gap(u(2.))
-                                                .px(u(4.))
                                                 .py(u(2.))
-                                                .rounded(u(r_design.radii.btn))
-                                                .bg(rgb(hover_bg))
-                                                .when(r_design.edge_style != crate::design::EdgeStyle::SolidFill, |b| {
-                                                    b.border_1().border_color(crate::ui::control_border_color(&r_design))
-                                                })
                                                 .child(
                                                     quick_icon(
                                                         format!("q-read-{i}").into(),
@@ -868,13 +1112,18 @@ impl MangaView {
                                                                 cx.stop_propagation();
                                                                 if this.visible_index_for_key(&row_key_more).is_none() {
                                                                     this.row_menu = None;
+                                                                    this.row_menu_idx = None;
                                                                     return cx.notify();
                                                                 }
-                                                                this.row_menu = if this.row_menu.as_ref().is_some_and(|(m, _)| m == &row_key_more) {
-                                                                    None
+                                                                if this.row_menu.as_ref().is_some_and(|(m, _)| m == &row_key_more) {
+                                                                    this.row_menu = None;
+                                                                    this.row_menu_idx = None;
+                                                                    this.row_menu_pending_focus = false;
                                                                 } else {
-                                                                    Some((row_key_more.clone(), ev.position()))
-                                                                };
+                                                                    this.row_menu = Some((row_key_more.clone(), ev.position()));
+                                                                    this.row_menu_idx = None;
+                                                                    this.row_menu_pending_focus = true;
+                                                                }
                                                                 cx.notify();
                                                             }
                                                         })),
@@ -887,6 +1136,8 @@ impl MangaView {
                                 move |this, ev: &gpui::MouseDownEvent, _, cx| {
                                     if !this.select_mode && this.visible_index_for_key(&row_key_ctx).is_some() {
                                         this.row_menu = Some((row_key_ctx.clone(), ev.position));
+                                        this.row_menu_idx = None;
+                                        this.row_menu_pending_focus = true;
                                         cx.notify();
                                     }
                                 }
@@ -899,14 +1150,21 @@ impl MangaView {
                                     this.read(i, 0, cx);
                                 }
                             })),
+                            ),
                     )
                     .into_any_element()
             }
             Some(Item::Empty) => div()
+                .w_full()
                 .px(u(PAD))
-                .py_6()
-                .text_color(rgb(theme::muted()))
-                .child(if self.status.is_empty() { "No chapters match." } else { "" })
+                .child(
+                    div()
+                        .w_full()
+                        .when(self.expanded, |d| d.max_w(u(1040.)).mx_auto())
+                        .py_6()
+                        .text_color(rgb(theme::muted()))
+                        .child(if self.status.is_empty() { "No chapters match." } else { "" }),
+                )
                 .into_any_element(),
             None => div().into_any_element(),
         }
@@ -1057,7 +1315,7 @@ impl MangaView {
                 div()
                     .id("sort-chapters-key")
                     .h(u(crate::ui::BTN_H))
-                    .px(u(10.))
+                    .px(u(8.))
                     .gap(u(4.))
                     .rounded(u(crate::ui::button_radius(&r_ch, crate::ui::BTN_H)))
                     .when(r_ch.edge_style != crate::design::EdgeStyle::SolidFill, |d| {
@@ -1085,7 +1343,7 @@ impl MangaView {
         let sort_dir_btn = div()
             .id("sort-chapters")
             .h(u(crate::ui::BTN_H))
-            .px(u(10.))
+            .px(u(8.))
             .rounded(u(crate::ui::button_radius(&r_ch, crate::ui::BTN_H)))
             .when(r_ch.edge_style != crate::design::EdgeStyle::SolidFill, |d| {
                 d.border_1().border_color(crate::ui::control_border_color(&r_ch))
@@ -1146,6 +1404,7 @@ impl MangaView {
                 if self.select_mode { "Done" } else { "Select" },
                 if self.select_mode { crate::ui::ButtonTone::AccentText } else { crate::ui::ButtonTone::Secondary },
             )
+            .px(u(8.))
             .on_click(cx.listener(|this, _, _, cx| {
                     if this.select_mode {
                         this.clear_chapter_selection(cx);
@@ -1225,6 +1484,7 @@ impl MangaView {
             .flex_none()
             .child(
                 crate::ui::action_button_compact("ch-options-btn", "Options", if opts_open { crate::ui::ButtonTone::AccentText } else { crate::ui::ButtonTone::Secondary })
+                    .px(u(8.))
                     .child(gpui::svg().path("icons/chevron.svg").size(u(11.)).text_color(rgb(if opts_open { theme::accent_text() } else { theme::body() })))
                     .on_click(cx.listener(|this, _, _, cx| {
                         let just_closed = this.ch_opts_closed.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(300));
@@ -1260,7 +1520,69 @@ impl MangaView {
                             this.changed(cx);
                         })),
                 )
+            })
+            .children(show_hidden_pill)
+            .when(!note.is_empty(), |d| {
+                d.child(
+                    div()
+                        .ml_auto()
+                        .flex_none()
+                        .font_family(crate::fonts::sans())
+                        .text_size(u(12.))
+                        .text_color(rgb(theme::faint()))
+                        .child(note.clone()),
+                )
             });
+        let mut header_actions = Vec::new();
+        if let Some(el) = select_btn {
+            header_actions.push(el.into_any_element());
+        }
+        header_actions.push(sort.into_any_element());
+        header_actions.push(opts_btn.into_any_element());
+        // Locked C18: ONE aligned `items_center().justify_between()` row across both 440px side panel and expanded 1040px sheet.
+        let ch_header = div()
+            .w_full()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap(u(6.))
+            .pb(u(4.))
+            .when(crate::design::resolved().families.headers == crate::design::Variant::D, |d| {
+                d.border_b_1().border_color(rgb(theme::rule())).pb(u(8.))
+            })
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_baseline()
+                    .gap(u(6.))
+                    .child(
+                        div()
+                            .font_family(crate::fonts::display())
+                            .font_weight(FontWeight::EXTRA_BOLD)
+                            .text_size(u(if self.expanded { 28. } else { 22. }))
+                            .line_height(u(if self.expanded { 30. } else { 24. }))
+                            .text_color(rgb(theme::text()))
+                            .child("CHAPTERS"),
+                    )
+                    .child(
+                        div()
+                            .font_family(crate::fonts::sans())
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_size(u(13.))
+                            .text_color(rgb(theme::muted()))
+                            .child(self.chapters.len().to_string()),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(u(4.))
+                    .children(header_actions),
+            );
         div()
             .w_full()
             .px(u(PAD))
@@ -1270,83 +1592,11 @@ impl MangaView {
             .child(
                 div()
                     .w_full()
+                    .when(self.expanded, |d| d.max_w(u(1040.)).mx_auto())
                     .flex()
                     .flex_col()
                     .gap(u(8.))
-                    .child({
-                        let mut actions = Vec::new();
-                        if let Some(el) = show_hidden_pill {
-                            actions.push(el.into_any_element());
-                        }
-                        if let Some(el) = select_btn {
-                            actions.push(el.into_any_element());
-                        }
-                        actions.push(sort.into_any_element());
-                        actions.push(opts_btn.into_any_element());
-                        let note_str = note.to_string();
-                        if self.expanded {
-                            crate::ui::page_header_bar(
-                                "Chapters",
-                                Some((self.chapters.len().to_string().into(), crate::ui::StatusTone::Neutral)),
-                                (!note_str.is_empty()).then(|| SharedString::from(note_str)),
-                                actions,
-                            )
-                            .into_any_element()
-                        } else {
-                            // Keep `CHAPTERS 357` inline on one line in the 440px side panel (`D5 #12 Var A`).
-                            div()
-                                .w_full()
-                                .flex()
-                                .flex_col()
-                                .gap(u(8.))
-                                .pb(u(6.))
-                                .child(
-                                    div()
-                                        .w_full()
-                                        .flex()
-                                        .items_baseline()
-                                        .justify_between()
-                                        .gap(u(8.))
-                                        .child(
-                                            div()
-                                                .flex_none()
-                                                .flex()
-                                                .items_baseline()
-                                                .gap(u(8.))
-                                                .child(
-                                                    div()
-                                                        .font_family(crate::fonts::display())
-                                                        .font_weight(FontWeight::EXTRA_BOLD)
-                                                        .text_size(u(24.))
-                                                        .line_height(u(24.))
-                                                        .text_color(rgb(theme::text()))
-                                                        .child("CHAPTERS"),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .font_family(crate::fonts::sans())
-                                                        .font_weight(FontWeight::MEDIUM)
-                                                        .text_size(u(13.))
-                                                        .text_color(rgb(theme::muted()))
-                                                        .child(self.chapters.len().to_string()),
-                                                ),
-                                        )
-                                        .when(!note_str.is_empty(), |d| {
-                                            d.child(
-                                                div()
-                                                    .min_w_0()
-                                                    .truncate()
-                                                    .font_family(crate::fonts::sans())
-                                                    .text_size(u(12.))
-                                                    .text_color(rgb(theme::faint()))
-                                                    .child(note_str),
-                                            )
-                                        }),
-                                )
-                                .child(div().w_full().flex().flex_wrap().items_center().justify_end().gap(u(6.)).children(actions))
-                                .into_any_element()
-                        }
-                    })
+                    .child(ch_header)
                     .child(div().w_full().flex().items_center().gap(u(8.)).child(div().flex_1().min_w_0().child(self.search.clone())).children(picker))
                     .child(filter_chips),
             )
@@ -1506,6 +1756,30 @@ impl MangaView {
         div().flex_none().relative().child(button).when(self.menu, |d| d.child(below_button(div().relative().child(panel).child(scrollbar("manga-scans", self.scan_scroll.clone())), 38., 2))).into_any_element()
     }
 
+}
+
+/// Formats a chapter row title, preserving subtitles when `chapter_numbers` is enabled (`keepSub=on`).
+pub(super) fn format_chapter_label(ch: &Value, chapter_numbers: bool) -> String {
+    let raw = ch["name"].as_str().unwrap_or("Chapter").trim();
+    if !chapter_numbers {
+        return if raw.is_empty() { "Chapter".into() } else { raw.to_string() };
+    }
+    let Some(num) = crate::chapter_num::chapter_number(ch) else {
+        return if raw.is_empty() { "Chapter".into() } else { raw.to_string() };
+    };
+    let head = format!("Ch. {num}");
+    let sub = raw
+        .split_once(" - ")
+        .or_else(|| raw.split_once(": "))
+        .or_else(|| raw.split_once(" — "))
+        .or_else(|| raw.split_once(" – "))
+        .or_else(|| raw.split_once(" · "))
+        .map(|(_, rest)| rest.trim())
+        .filter(|s| !s.is_empty());
+    match sub {
+        Some(rest) if !rest.eq_ignore_ascii_case(&num.to_string()) => format!("{head} · {rest}"),
+        _ => head,
+    }
 }
 
 /// Shortens chapter names for compact pill buttons while tooltips keep the full title.

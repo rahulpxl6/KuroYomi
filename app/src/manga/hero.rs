@@ -322,7 +322,7 @@ impl MangaView {
                 })));
             }
             if self.failed && !self.source.base_url.is_empty() {
-                panel = panel.child(menu_item("open-site".into(), "icons/search.svg", "Open source site".into(), false).on_click(cx.listener(|this, _, _, cx| {
+                panel = panel.child(menu_item("open-site".into(), "icons/external-link.svg", "Open source site".into(), false).on_click(cx.listener(|this, _, _, cx| {
                     this.hero_more_open = false;
                     this.open_site(cx);
                 })));
@@ -387,7 +387,7 @@ impl MangaView {
             if in_library {
                 panel = panel
                     .child(div().my(u(4.)).h(px(1.)).bg(rgb(theme::rule())))
-                    .child(menu_item("hero-remove-lib".into(), "icons/close.svg", "Remove from library".into(), true).on_click(cx.listener(|this, _, _, cx| {
+                    .child(menu_item("hero-remove-lib".into(), "icons/trash.svg", "Remove from library".into(), true).on_click(cx.listener(|this, _, _, cx| {
                         this.hero_more_open = false;
                         this.toggle_library(cx);
                     })));
@@ -399,45 +399,13 @@ impl MangaView {
             }))
         });
 
-        div()
+        let hero_inner = div()
             .relative()
             .w_full()
+            .when(self.expanded, |d| d.max_w(u(1040.)).mx_auto())
             .flex()
             .flex_col()
             .gap(u(14.))
-            .px(u(PAD))
-            .pt(u(22.))
-            .pb(u(28.))
-            // The cover, fading into the panel.
-            .children(backdrop.map(|image| {
-                let fade = gpui::linear_gradient(
-                    180.,
-                    gpui::linear_color_stop(theme::with_alpha(theme::panel_bg(), 0xB8), 0.),
-                    gpui::linear_color_stop(rgb(theme::panel_bg()), 1.),
-                );
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .w_full()
-                    .h(u(420.))
-                    .overflow_hidden()
-                    .child(img(image).size_full().object_fit(ObjectFit::Cover))
-                    .child(div().absolute().top_0().left_0().size_full().bg(fade))
-                    .when(adaptive, |d| d.child(div().absolute().inset_0().bg(gpui::linear_gradient(
-                        165.,
-                        gpui::linear_color_stop(theme::with_alpha(accent, 0x34), 0.),
-                        gpui::linear_color_stop(theme::with_alpha(accent, 0), 0.85),
-                    ))))
-            }))
-            .when(updating, |d| {
-                let bar = div().absolute().top_0().h_full().w(relative(0.3)).bg(rgb(accent)).with_animation(
-                    "update-sweep",
-                    Animation::new(std::time::Duration::from_millis(1100)).repeat(),
-                    |d, t| d.left(relative(t * 1.3 - 0.3)),
-                );
-                d.child(div().absolute().top_0().left_0().w_full().h(u(2.)).overflow_hidden().child(bar))
-            })
             .child(
                 div()
                     .flex()
@@ -1000,7 +968,7 @@ impl MangaView {
                                 .items_center()
                                 .justify_between()
                                 .gap(u(8.))
-                                .child(div().flex_1().min_w_0().text_size(u(12.5)).text_color(rgb(theme::accent_text())).child(e.clone()))
+                                .child(div().flex_1().min_w_0().text_size(u(12.5)).text_color(rgb(if is_privacy { theme::muted() } else { theme::danger_text() })).child(e.clone()))
                                 .when(!is_privacy, |d| {
                                     d.child(
                                         crate::ui::action_button_compact("rec-retry", "Retry", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
@@ -1119,8 +1087,55 @@ impl MangaView {
                         this.desc_moves += 1;
                         cx.notify();
                     }));
-                d.child(div().flex().flex_col().items_center().child(div().w_full().child(body)).child(toggle))
+                d.child(
+                    div()
+                        .w_full()
+                        .max_w(u(760.))
+                        .flex()
+                        .flex_col()
+                        .items_start()
+                        .gap(u(2.))
+                        .child(body)
+                        .child(toggle),
+                )
+            });
+        div()
+            .relative()
+            .w_full()
+            .px(u(PAD))
+            .pt(u(22.))
+            .pb(u(28.))
+            // The cover, fading into the panel.
+            .children(backdrop.map(|image| {
+                let fade = gpui::linear_gradient(
+                    180.,
+                    gpui::linear_color_stop(theme::with_alpha(theme::panel_bg(), 0xB8), 0.),
+                    gpui::linear_color_stop(rgb(theme::panel_bg()), 1.),
+                );
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .w_full()
+                    .h(u(420.))
+                    .overflow_hidden()
+                    .child(img(image).size_full().object_fit(ObjectFit::Cover))
+                    .child(div().absolute().top_0().left_0().size_full().bg(fade))
+                    .when(adaptive, |d| d.child(div().absolute().inset_0().bg(gpui::linear_gradient(
+                        165.,
+                        gpui::linear_color_stop(theme::with_alpha(accent, 0x34), 0.),
+                        gpui::linear_color_stop(theme::with_alpha(accent, 0), 0.85),
+                    ))))
+            }))
+            .when(updating, |d| {
+                let bar = div().absolute().top_0().h_full().w(relative(0.3)).bg(rgb(accent)).with_animation(
+                    "update-sweep",
+                    Animation::new(std::time::Duration::from_millis(1100)).repeat(),
+                    |d, t| d.left(relative(t * 1.3 - 0.3)),
+                );
+                d.child(div().absolute().top_0().left_0().w_full().h(u(2.)).overflow_hidden().child(bar))
             })
+            .child(hero_inner)
             .into_any_element()
     }
 }

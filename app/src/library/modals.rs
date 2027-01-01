@@ -114,23 +114,41 @@ impl Library {
             return cx.notify();
         }
         let lower = name.to_lowercase();
-        if self.store.read(cx).prefs().library_options.dynamic_categories.iter().any(|x| x.name.to_lowercase() == lower) {
+        let editing = self.smart_edit_id;
+        if self
+            .store
+            .read(cx)
+            .prefs()
+            .library_options
+            .dynamic_categories
+            .iter()
+            .any(|x| Some(x.id) != editing && x.name.to_lowercase() == lower)
+        {
             self.smart_err = format!("A smart category named \"{name}\" already exists.");
             return cx.notify();
         }
         self.smart_err.clear();
-        let mut created_id = 0;
+        let mut target_id = editing.unwrap_or(0);
         self.store.update(cx, |s, cx| {
             s.edit_prefs(cx, |p| {
-                let next_id = p.library_options.dynamic_categories.iter().map(|x| x.id).max().unwrap_or(0) + 1;
-                created_id = next_id;
-                p.library_options.dynamic_categories.push(crate::store::DynamicCategory { id: next_id, name, query });
+                if let Some(eid) = editing
+                    && let Some(dc) = p.library_options.dynamic_categories.iter_mut().find(|x| x.id == eid)
+                {
+                    dc.name = name;
+                    dc.query = query;
+                    target_id = eid;
+                } else {
+                    let next_id = p.library_options.dynamic_categories.iter().map(|x| x.id).max().unwrap_or(0) + 1;
+                    target_id = next_id;
+                    p.library_options.dynamic_categories.push(crate::store::DynamicCategory { id: next_id, name, query });
+                }
             });
         });
         self.smart_name.update(cx, |i, cx| i.clear(cx));
         self.smart_query.update(cx, |i, cx| i.clear(cx));
+        self.smart_edit_id = None;
         self.category = None;
-        self.dynamic_cat = Some(created_id);
+        self.dynamic_cat = Some(target_id);
         self.smart_open = false;
         self.held = None;
         self.relayout = true;

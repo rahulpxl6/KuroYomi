@@ -108,6 +108,13 @@ pub struct MangaView {
     cat_forget: Option<gpui::Task<()>>,
     /// The chapter whose actions menu is open (keyed by stable chapter state key), and where.
     row_menu: Option<(String, gpui::Point<gpui::Pixels>)>,
+    row_menu_focus: FocusHandle,
+    row_menu_idx: Option<usize>,
+    row_menu_pending_focus: bool,
+    ch_undo: Option<ChapterUndo>,
+    ch_undo_task: Option<gpui::Task<()>>,
+    ch_undo_seq: u64,
+    layout_sig: u64,
     /// The trackers drawer, over the panel while open.
     tracking: Option<Entity<crate::tracking::Tracking>>,
     tracking_sub: Option<Subscription>,
@@ -414,6 +421,13 @@ impl MangaView {
             partial: vec![],
             bookmarks: Default::default(),
             row_menu: None,
+            row_menu_focus: cx.focus_handle(),
+            row_menu_idx: None,
+            row_menu_pending_focus: false,
+            ch_undo: None,
+            ch_undo_task: None,
+            ch_undo_seq: 0,
+            layout_sig: 0,
             cat_menu: false,
             cat_closed: None,
             cat_scroll: ScrollHandle::new(),
@@ -606,15 +620,39 @@ impl Render for MangaView {
             // A guess for rows not drawn yet, so the scrollbar knows how long the list is
             self.list = self.list.clone().with_uniform_item_height(u(56.));
         }
-        self.list.remeasure();
+        let layout_sig = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::hash::DefaultHasher::new();
+            self.data_gen.hash(&mut h);
+            self.expanded.hash(&mut h);
+            self.select_mode.hash(&mut h);
+            self.desc_open.hash(&mut h);
+            self.recs_open.hash(&mut h);
+            self.recs_loading.hash(&mut h);
+            self.tags_open.hash(&mut h);
+            self.updating.hash(&mut h);
+            self.status.hash(&mut h);
+            self.copied_share.hash(&mut h);
+            self.interval.hash(&mut h);
+            self.bookmarks.len().hash(&mut h);
+            self.partial.iter().filter(|p| p.is_some()).count().hash(&mut h);
+            self.zoom_seen.to_bits().hash(&mut h);
+            cur_row_card.hash(&mut h);
+            h.finish()
+        };
+        if layout_sig != self.layout_sig {
+            self.layout_sig = layout_sig;
+            self.list.remeasure();
+        }
         if self.pending_scroll_chapters && items.len() > 2 {
             self.pending_scroll_chapters = false;
             self.list.scroll_to(gpui::ListOffset { item_ix: 2, offset_in_item: gpui::px(0.) });
         }
         self.items = items;
         let this = cx.entity();
-        let menu = self.row_menu(cx);
+        let menu = self.row_menu(window, cx);
         let bulk_bar = self.chapter_bulk_bar(cx);
+        let undo_banner = self.chapter_undo_banner(cx);
         let big_cover = self.cover_overlay(window, cx);
         let edit_modal = self.edit_open.then(|| {
             let status_opts = [
@@ -717,7 +755,11 @@ impl Render for MangaView {
                                 )
                         })
                         .when(!self.ov_note.is_empty(), |d| {
-                            d.child(div().text_size(u(11.5)).text_color(rgb(theme::accent_text())).child(self.ov_note.clone()))
+                            let is_err = self.ov_note.starts_with("Invalid")
+                                || self.ov_note.starts_with("Couldn't")
+                                || self.ov_note.starts_with("Enter")
+                                || self.ov_note.starts_with("Error");
+                            d.child(div().text_size(u(11.5)).text_color(rgb(if is_err { theme::danger_text() } else { theme::accent_text() })).child(self.ov_note.clone()))
                         })
                         .child(field_lbl("DESCRIPTION"))
                         .child(div().w_full().min_w_0().flex_none().child(self.ov_desc.clone()))
@@ -944,7 +986,8 @@ impl Render for MangaView {
                     } else {
                         crate::scrollbar::scrollbar("manga-chapters", self.list.clone()).into_any_element()
                     })
-                    .children(bot_bulk),
+                    .children(bot_bulk)
+                    .children(undo_banner),
             )
             .children(menu)
             .children(self.tracking.clone())
@@ -999,5 +1042,15 @@ mod tests {
         assert_eq!(super::short_chapter_label("Chapter 12.5 — Side Story"), "Ch. 12.5");
         assert_eq!(super::short_chapter_label("Prologue"), "Prologue");
         assert_eq!(super::short_chapter_label("Episode 4"), "Episode 4");
+    }
+
+    #[test]
+    fn format_chapter_label_preserves_subtitles_when_numbered() {
+        use super::chapters::format_chapter_label;
+        use serde_json::json;
+        assert_eq!(format_chapter_label(&json!({"name": "Chapter 136 - S4 start"}), true), "Ch. 136 · S4 start");
+        assert_eq!(format_chapter_label(&json!({"name": "Ch. 200: The Beginning"}), true), "Ch. 200 · The Beginning");
+        assert_eq!(format_chapter_label(&json!({"name": "Chapter 42"}), true), "Ch. 42");
+        assert_eq!(format_chapter_label(&json!({"name": "Chapter 136 - S4 start"}), false), "Chapter 136 - S4 start");
     }
 }

@@ -73,6 +73,7 @@ pub struct SeriesMenu {
     undo_bottom: Cell<f32>,
     menu_focus: gpui::FocusHandle,
     focused_idx: Option<usize>,
+    cat_focused_idx: Option<usize>,
     pending_focus: bool,
     _sub: Subscription,
 }
@@ -108,6 +109,7 @@ pub fn init(store: Entity<Store>, registry: Entity<crate::registry::Registry>, c
         undo_bottom: Cell::new(24.),
         menu_focus: cx.focus_handle(),
         focused_idx: None,
+        cat_focused_idx: None,
         pending_focus: false,
     });
     cx.set_global(Shared(menu.clone()));
@@ -145,6 +147,7 @@ fn open(target: Target, at: Point<Pixels>, cx: &mut App) {
         m.menu_categories = false;
         m.submenu_anchor = None;
         m.focused_idx = None;
+        m.cat_focused_idx = None;
         m.pending_focus = true;
         m.categories_row.set(Bounds::default());
         m.categories_list.set(Bounds::default());
@@ -205,6 +208,7 @@ impl SeriesMenu {
         self.menu_categories = false;
         self.submenu_anchor = None;
         self.focused_idx = None;
+        self.cat_focused_idx = None;
         self.pending_focus = false;
         self.categories_row.set(Bounds::default());
         self.categories_list.set(Bounds::default());
@@ -596,7 +600,7 @@ impl SeriesMenu {
             )
             .child(div().flex().justify_end().gap(u(8.))
                 .child(ui::action_button("duplicate-cancel", "Cancel", ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| this.close(cx))))
-                .child(ui::action_button("duplicate-add", "+ Add anyway", ui::ButtonTone::Primary).on_click(cx.listener(|this, _, _, cx| {
+                .child(ui::action_button("duplicate-add", "Add anyway", ui::ButtonTone::Primary).on_click(cx.listener(|this, _, _, cx| {
                     if let Some(pending) = this.pending.take() {
                         this.add_confirmed(pending.target, pending.detail, cx);
                     }
@@ -695,39 +699,51 @@ impl SeriesMenu {
         let cmd_pos = |target: MenuCmd| cmds.iter().position(|c| std::mem::discriminant(c) == std::mem::discriminant(&target));
         let item = |id: &'static str, icon: &'static str, label: &'static str, hint: Option<&'static str>, danger: bool, target: MenuCmd| {
             let active = focused_idx.is_some() && cmd_pos(target) == focused_idx;
-            ui::context_menu_item(id, Some(icon), label, hint.map(Into::into), danger)
-                .when(active, |d| d.bg(rgb(if danger { theme::danger_wash() } else { theme::hover() })))
+            ui::apply_menu_focus(
+                ui::context_menu_item(id, Some(icon), label, hint.map(Into::into), danger),
+                active,
+                danger,
+            )
         };
         let rule = || div().my(u(4.)).h(px(1.)).bg(rgb(theme::rule()));
         let r_menu = crate::design::resolved();
-        let categories: Vec<AnyElement> = self
-            .store
-            .read(cx)
-            .categories()
+        let cat_entries: Vec<crate::store::Category> = if in_library {
+            self.store.read(cx).categories()
+        } else {
+            Vec::new()
+        };
+        let cat_ids_kb: Vec<i64> = cat_entries.iter().map(|c| c.id).collect();
+        let cat_focused = self.cat_focused_idx;
+        let categories: Vec<AnyElement> = cat_entries
             .into_iter()
-            .filter(|_| in_library)
-            .map(|c| {
+            .enumerate()
+            .map(|(ci, c)| {
                 let (id, on) = (c.id, mine.contains(&c.id));
-                div()
-                    .id(("menu-category", id as usize))
-                    .px(u(8.))
-                    .h(u(ui::context_item_height(&r_menu)))
-                    .flex()
-                    .items_center()
-                    .gap(u(8.))
-                    .rounded(u(r_menu.radii.btn))
-                    .text_size(u(12.5))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(rgb(theme::hover())))
-                    .child(ui::checkbox(on, ui::ControlState::Normal))
-                    .child(div().flex_1().min_w_0().truncate().child(c.name))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.edit(cx, |s| match s.categories.iter().position(|o| *o == id) {
-                            Some(i) => _ = s.categories.remove(i),
-                            None => s.categories.push(id),
-                        })
-                    }))
-                    .into_any_element()
+                let focused = cat_focused == Some(ci);
+                ui::apply_menu_focus(
+                    div()
+                        .id(("menu-category", id as usize))
+                        .px(u(8.))
+                        .h(u(ui::context_item_height(&r_menu)))
+                        .flex()
+                        .items_center()
+                        .gap(u(8.))
+                        .rounded(u(r_menu.radii.btn))
+                        .text_size(u(12.5))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(rgb(theme::hover())))
+                        .child(ui::checkbox(on, ui::ControlState::Normal))
+                        .child(div().flex_1().min_w_0().truncate().child(c.name))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.edit(cx, |s| match s.categories.iter().position(|o| *o == id) {
+                                Some(i) => _ = s.categories.remove(i),
+                                None => s.categories.push(id),
+                            })
+                        })),
+                    focused,
+                    false,
+                )
+                .into_any_element()
             })
             .collect();
         let panel = |id: &'static str| ui::context_menu_shell(id);
@@ -782,28 +798,69 @@ impl SeriesMenu {
                 }
                 match ev.keystroke.key.as_str() {
                     "down" => {
-                        this.focused_idx = Some(this.focused_idx.map_or(0, |i| (i + 1) % len));
+                        if this.menu_categories && !cat_ids_kb.is_empty() {
+                            let next = this.cat_focused_idx.map_or(0, |i| (i + 1) % cat_ids_kb.len());
+                            this.cat_focused_idx = Some(next);
+                            this.categories_scroll.scroll_to_item(next);
+                        } else {
+                            this.focused_idx = Some(this.focused_idx.map_or(0, |i| (i + 1) % len));
+                        }
                         cx.stop_propagation();
                         cx.notify();
                     }
                     "up" => {
-                        this.focused_idx = Some(this.focused_idx.map_or(len - 1, |i| (i + len - 1) % len));
+                        if this.menu_categories && !cat_ids_kb.is_empty() {
+                            let next = this.cat_focused_idx.map_or(cat_ids_kb.len() - 1, |i| (i + cat_ids_kb.len() - 1) % cat_ids_kb.len());
+                            this.cat_focused_idx = Some(next);
+                            this.categories_scroll.scroll_to_item(next);
+                        } else {
+                            this.focused_idx = Some(this.focused_idx.map_or(len - 1, |i| (i + len - 1) % len));
+                        }
                         cx.stop_propagation();
                         cx.notify();
                     }
+                    "right" => {
+                        if this.focused_idx.is_some_and(|i| i < len && matches!(cmds_kb[i], MenuCmd::Categories)) && !cat_ids_kb.is_empty() {
+                            this.menu_categories = true;
+                            this.cat_focused_idx = Some(0);
+                            cx.stop_propagation();
+                            cx.notify();
+                        }
+                    }
+                    "left" => {
+                        if this.menu_categories {
+                            this.menu_categories = false;
+                            this.cat_focused_idx = None;
+                            this.submenu_anchor = None;
+                            cx.stop_propagation();
+                            cx.notify();
+                        }
+                    }
                     "home" => {
-                        this.focused_idx = Some(0);
+                        if this.menu_categories && !cat_ids_kb.is_empty() {
+                            this.cat_focused_idx = Some(0);
+                            this.categories_scroll.scroll_to_item(0);
+                        } else {
+                            this.focused_idx = Some(0);
+                        }
                         cx.stop_propagation();
                         cx.notify();
                     }
                     "end" => {
-                        this.focused_idx = Some(len - 1);
+                        if this.menu_categories && !cat_ids_kb.is_empty() {
+                            let last = cat_ids_kb.len() - 1;
+                            this.cat_focused_idx = Some(last);
+                            this.categories_scroll.scroll_to_item(last);
+                        } else {
+                            this.focused_idx = Some(len - 1);
+                        }
                         cx.stop_propagation();
                         cx.notify();
                     }
                     "escape" => {
                         if this.menu_categories {
                             this.menu_categories = false;
+                            this.cat_focused_idx = None;
                             this.submenu_anchor = None;
                             cx.notify();
                         } else {
@@ -811,7 +868,19 @@ impl SeriesMenu {
                         }
                         cx.stop_propagation();
                     }
-                    "enter" => {
+                    "enter" | "space" => {
+                        if this.menu_categories && let Some(ci) = this.cat_focused_idx.filter(|&i| i < cat_ids_kb.len()) {
+                            let cid = cat_ids_kb[ci];
+                            cx.stop_propagation();
+                            this.edit(cx, |s| match s.categories.iter().position(|o| *o == cid) {
+                                Some(i) => _ = s.categories.remove(i),
+                                None => s.categories.push(cid),
+                            });
+                            return;
+                        }
+                        if ev.keystroke.key == "space" {
+                            return;
+                        }
                         let Some(idx) = this.focused_idx.filter(|&i| i < len) else { return };
                         cx.stop_propagation();
                         match cmds_kb[idx] {
@@ -896,7 +965,7 @@ impl SeriesMenu {
             .when(has_chapters, |d| {
                 d.child(item("resume", "icons/play.svg", if started { "Continue reading" } else { "Start reading" }, Some("Enter"), false, MenuCmd::Resume).on_click(cx.listener(|this, _, _, cx| this.resume(cx))))
             })
-            .child(item("open", "icons/search.svg", "Open series", None, false, MenuCmd::Open).on_click(cx.listener(|this, _, _, cx| this.open_series(cx))))
+            .child(item("open", "icons/book-open.svg", "Open series", None, false, MenuCmd::Open).on_click(cx.listener(|this, _, _, cx| this.open_series(cx))))
             .when(t.select, |d| {
                 d.child(item("select", "icons/rows.svg", "Select", None, false, MenuCmd::Select).on_click(cx.listener(|this, _, _, cx| {
                     let Some((t, _)) = this.open.take() else { return };
@@ -915,9 +984,9 @@ impl SeriesMenu {
                     .when(!read_on_disk.is_empty(), |d| {
                         d.child(
                             if confirm_rd {
-                                ui::context_menu_item_armed("delete-read", Some("icons/close.svg"), ui::confirm_label("delete read"))
+                                ui::context_menu_item_armed("delete-read", Some("icons/trash.svg"), ui::confirm_label("delete read"))
                             } else {
-                                item("delete-read", "icons/close.svg", "Delete read chapters", None, true, MenuCmd::DeleteRead)
+                                item("delete-read", "icons/trash.svg", "Delete read chapters", None, true, MenuCmd::DeleteRead)
                             }
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     if this.confirm_read.take().is_some_and(|t| t.elapsed() <= crate::ui::CONFIRM_FOR) {
@@ -944,9 +1013,9 @@ impl SeriesMenu {
                     })
                     .child(
                         if confirm {
-                            ui::context_menu_item_armed("delete-all", Some("icons/close.svg"), ui::confirm_label("delete all"))
+                            ui::context_menu_item_armed("delete-all", Some("icons/trash.svg"), ui::confirm_label("delete all"))
                         } else {
-                            item("delete-all", "icons/close.svg", "Delete all chapters", None, true, MenuCmd::DeleteAll)
+                            item("delete-all", "icons/trash.svg", "Delete all chapters", None, true, MenuCmd::DeleteAll)
                         }
                         .on_click(cx.listener(move |this, _, _, cx| {
                         if this.confirm_delete.take().is_some_and(|t| t.elapsed() <= crate::ui::CONFIRM_FOR) {
@@ -972,7 +1041,7 @@ impl SeriesMenu {
             })
             .child(rule())
             .when(started, |d| {
-                d.child(item("forget", "icons/pause.svg", "Remove from history", None, false, MenuCmd::Forget).on_click(cx.listener(|this, _, _, cx| {
+                d.child(item("forget", "icons/clock.svg", "Remove from history", None, false, MenuCmd::Forget).on_click(cx.listener(|this, _, _, cx| {
                     let Some((t, _)) = this.open.take() else { return };
                     this.store.update(cx, |store, cx| store.remove_from_history(&t.source.id, t.url(), cx));
                     cx.notify();
@@ -980,7 +1049,7 @@ impl SeriesMenu {
             })
             .map(|d| {
                 if in_library {
-                    d.child(item("remove", "icons/close.svg", "Remove from library", None, true, MenuCmd::Remove).on_click(cx.listener(|this, _, _, cx| {
+                    d.child(item("remove", "icons/trash.svg", "Remove from library", None, true, MenuCmd::Remove).on_click(cx.listener(|this, _, _, cx| {
                         let Some((t, _)) = this.open.take() else { return };
                         this.store.update(cx, |store, cx| store.remove_from_library(&t.source.id, t.url(), cx));
                         crate::sync::run(this.store.clone(), cx);

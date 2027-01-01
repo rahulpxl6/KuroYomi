@@ -538,6 +538,50 @@ impl MangaView {
         }
     }
 
+    pub(super) fn mark_with_undo(&mut self, urls: &[String], read: bool, label: String, cx: &mut Context<Self>) {
+        if urls.is_empty() {
+            return;
+        }
+        let snapshot = self
+            .store
+            .read(cx)
+            .get(&self.source.id, self.url())
+            .map(|s| (s.marks.clone(), s.chapter_progress.clone(), s.progress.clone()))
+            .unwrap_or_default();
+        self.mark(urls, read, cx);
+        self.ch_undo_seq = self.ch_undo_seq.wrapping_add(1);
+        let seq = self.ch_undo_seq;
+        self.ch_undo = Some(ChapterUndo {
+            label,
+            marks: snapshot.0,
+            chapter_progress: snapshot.1,
+            progress: snapshot.2,
+            seq,
+        });
+        self.ch_undo_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(crate::store::UNDO_FOR).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.ch_undo.as_ref().is_some_and(|u| u.seq == seq) {
+                    this.ch_undo = None;
+                    this.ch_undo_task = None;
+                    cx.notify();
+                }
+            });
+        }));
+        cx.notify();
+    }
+
+    pub(super) fn undo_chapter_mark(&mut self, cx: &mut Context<Self>) {
+        let Some(snap) = self.ch_undo.take() else { return };
+        self.ch_undo_task = None;
+        self.edit(cx, |s| {
+            s.marks = snap.marks;
+            s.chapter_progress = snap.chapter_progress;
+            s.progress = snap.progress;
+        });
+        self.changed(cx);
+    }
+
     pub(super) fn mark(&mut self, urls: &[String], read: bool, cx: &mut Context<Self>) {
         let (duplicates, del_manual) = {
             let p = self.store.read(cx).prefs();
@@ -685,6 +729,8 @@ impl MangaView {
             return true;
         }
         if self.row_menu.take().is_some() {
+            self.row_menu_idx = None;
+            self.row_menu_pending_focus = false;
             cx.notify();
             return true;
         }
@@ -713,6 +759,8 @@ impl MangaView {
         self.ch_sort_menu = false;
         self.ch_opts_open = false;
         self.row_menu = None;
+        self.row_menu_idx = None;
+        self.row_menu_pending_focus = false;
     }
 
     pub(super) fn open_cats(&mut self, window: &mut Window, cx: &mut Context<Self>) {

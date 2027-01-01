@@ -47,19 +47,31 @@ pub fn text_inputs<V: 'static>(filters: &[Value], cx: &mut Context<V>) -> (HashM
     let mut map = HashMap::new();
     let mut subs = Vec::new();
     for (p, f) in paths(filters) {
-        if f["type"] != "text" {
-            continue;
+        if f["type"] == "text" {
+            let name = f["name"].as_str().unwrap_or("").to_string();
+            let state = f["state"].as_str().unwrap_or("").to_string();
+            let input = cx.new(|cx| {
+                let mut t = TextInput::new(name, cx);
+                t.icon = false;
+                t.set_text(state, cx);
+                t
+            });
+            subs.push(cx.observe(&input, |_, _, cx| cx.notify()));
+            map.insert(p, input);
+        } else if f["type"] == "group"
+            && let Some(children) = f["filters"].as_array()
+            && children.len() >= 12
+            && children.iter().all(|c| matches!(c["type"].as_str(), Some("checkbox" | "tristate")))
+        {
+            let gname = f["name"].as_str().unwrap_or("items").to_lowercase();
+            let input = cx.new(|cx| {
+                let mut t = TextInput::new(format!("Filter {gname}…"), cx);
+                t.compact = true;
+                t
+            });
+            subs.push(cx.observe(&input, |_, _, cx| cx.notify()));
+            map.insert(p, input);
         }
-        let name = f["name"].as_str().unwrap_or("").to_string();
-        let state = f["state"].as_str().unwrap_or("").to_string();
-        let input = cx.new(|cx| {
-            let mut t = TextInput::new(name, cx);
-            t.icon = false;
-            t.set_text(state, cx);
-            t
-        });
-        subs.push(cx.observe(&input, |_, _, cx| cx.notify()));
-        map.insert(p, input);
     }
     (map, subs)
 }
@@ -188,9 +200,20 @@ fn v1_pill_chip(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, 
             .font_weight(FontWeight::MEDIUM)
             .when(check_icon, |d| d.child(crate::check(12., theme::accent_text())))
     } else {
-        base.bg(theme::with_alpha(theme::text(), 0x0A))
+        let show_border = r.edge_style != crate::design::EdgeStyle::SolidFill;
+        base.bg(theme::with_alpha(theme::text(), 0x0C))
+            .when(show_border, |d| {
+                d.border_1().border_color(theme::with_alpha(theme::text(), 0x26))
+            })
             .text_color(rgb(theme::muted()))
-            .hover(|s| s.bg(rgb(theme::hover())).text_color(rgb(theme::text())))
+            .hover(move |s| {
+                let s = s.bg(rgb(theme::hover())).text_color(rgb(theme::text()));
+                if show_border {
+                    s.border_color(theme::with_alpha(theme::text(), 0x42))
+                } else {
+                    s
+                }
+            })
     };
     base.child(div().min_w_0().truncate().child(text))
 }
@@ -427,8 +450,16 @@ fn control<V: Filtered>(p: Path, f: &Value, inputs: &HashMap<Path, Entity<TextIn
                         return None;
                     }
                     let on = current == Some(k);
-                    let label = if kind == "sort" && on { format!("{label} {}", if ascending { "↑" } else { "↓" }) } else { label };
-                    Some(v1_pill_chip(id(p, k), label, on, false, false).on_click(set(k, cx)))
+                    let chip = v1_pill_chip(id(p, k), label, on, false, false)
+                        .when(kind == "sort" && on, |d| {
+                            d.child(crate::ui::chevron_icon(
+                                10.,
+                                theme::accent_text(),
+                                if ascending { crate::ui::ChevronDir::Up } else { crate::ui::ChevronDir::Down },
+                            ))
+                        })
+                        .on_click(set(k, cx));
+                    Some(chip)
                 })
                 .collect();
             let r = crate::design::resolved();
@@ -439,13 +470,19 @@ fn control<V: Filtered>(p: Path, f: &Value, inputs: &HashMap<Path, Entity<TextIn
             let children: Vec<Value> = f["filters"].as_array().cloned().unwrap_or_default();
             // Groups of checkboxes/tristates (genres, tags) read best as one cloud of V1 pills.
             let chips = children.iter().all(|c| matches!(c["type"].as_str(), Some("checkbox" | "tristate")));
+            let group_search = (chips && children.len() >= 12).then(|| inputs.get(&p).cloned()).flatten();
+            let needle = group_search
+                .as_ref()
+                .map(|inp| crate::text_norm::fold_for_search(inp.read(cx).text.trim()))
+                .unwrap_or_default();
             let mut seen_names = std::collections::HashSet::new();
             let items: Vec<_> = children
                 .iter()
                 .enumerate()
                 .filter_map(|(j, c)| {
                     if chips {
-                        let norm = c["name"].as_str().unwrap_or("").trim().to_ascii_lowercase();
+                        let raw_name = c["name"].as_str().unwrap_or("");
+                        let norm = raw_name.trim().to_ascii_lowercase();
                         let active = match c["type"].as_str() {
                             Some("checkbox") => c["state"].as_bool().unwrap_or(false),
                             Some("tristate") => c["state"].as_u64().unwrap_or(0) != 0,
@@ -455,16 +492,29 @@ fn control<V: Filtered>(p: Path, f: &Value, inputs: &HashMap<Path, Entity<TextIn
                         if !norm.is_empty() && !fresh && !active {
                             return None;
                         }
+                        if !needle.is_empty() && !active && !crate::text_norm::fold_for_search(raw_name).contains(&needle) {
+                            return None;
+                        }
                     }
                     Some(control((p.0, Some(j)), c, inputs, chips, cx))
                 })
                 .collect();
+            let no_hits = chips && !needle.is_empty() && items.is_empty();
             div()
                 .flex()
                 .flex_col()
                 .gap(u(8.))
                 .child(title(name))
-                .child(if chips { div().flex().flex_wrap().gap(u(filter_chip_gap(&r))).children(items) } else { div().flex().flex_col().gap(u(12.)).children(items) })
+                .children(group_search)
+                .child(if chips {
+                    if no_hits {
+                        div().text_size(u(12.)).text_color(rgb(theme::muted())).child("No matching options.")
+                    } else {
+                        div().flex().flex_wrap().gap(u(filter_chip_gap(&r))).children(items)
+                    }
+                } else {
+                    div().flex().flex_col().gap(u(12.)).children(items)
+                })
                 .into_any_element()
         }
         _ => div().into_any_element(),
@@ -564,7 +614,9 @@ pub fn summary_bar(active: usize, on_reset: impl Fn(&gpui::ClickEvent, &mut gpui
 /// Copies live `TextInput` strings back into `filters` before search or preset saving.
 pub fn sync_texts(filters: &mut [Value], inputs: &HashMap<Path, Entity<TextInput>>, cx: &gpui::App) {
     for (p, input) in inputs {
-        if let Some(f) = get_mut(filters, *p) {
+        if let Some(f) = get_mut(filters, *p)
+            && f["type"] == "text"
+        {
             f["state"] = json!(input.read(cx).text);
         }
     }
@@ -598,7 +650,11 @@ pub fn drawer_ex<V: Filtered>(
     }).flatten();
     let has_summary = summary.is_some();
     let body = list(filters, inputs, cx);
-    let fields: Vec<_> = inputs.values().cloned().collect();
+    let fields: Vec<_> = paths(filters)
+        .into_iter()
+        .filter(|(_, f)| f["type"] == "text")
+        .filter_map(|(p, _)| inputs.get(&p).cloned())
+        .collect();
     let has_filters = !filters.is_empty();
     let r_dr = crate::design::resolved();
     let error_box = retry_error.map(|err| {

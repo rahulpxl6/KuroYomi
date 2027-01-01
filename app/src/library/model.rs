@@ -141,6 +141,7 @@ impl Library {
 
     pub fn close_all_overlays(&mut self, cx: &mut Context<Self>) {
         self.smart_open = false;
+        self.smart_edit_id = None;
         self.smart_err.clear();
         self.presets_open = false;
         self.preset_err.clear();
@@ -172,6 +173,7 @@ impl Library {
     pub fn close_errors(&mut self, cx: &mut Context<Self>) -> bool {
         if self.smart_open {
             self.smart_open = false;
+            self.smart_edit_id = None;
             self.smart_err.clear();
             cx.notify();
             return true;

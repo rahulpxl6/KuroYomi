@@ -853,7 +853,13 @@ pub fn progress_bar(frac: f32, color: u32) -> Div {
         .rounded(u(radius))
         .bg(rgb(theme::hover()))
         .overflow_hidden()
-        .child(div().h_full().w(gpui::relative(pct)).bg(rgb(color)))
+        .child(
+            div()
+                .h_full()
+                .w(gpui::relative(pct))
+                .when(pct > 0., |d| d.min_w(u(3.)))
+                .bg(rgb(color)),
+        )
 }
 
 /// Applies the `#13 D` `2px` left status rail (and subtle red wash tint for `Failed` rows)
@@ -2353,6 +2359,30 @@ pub fn context_menu_item_armed(
             d.child(gpui::svg().path(path).flex_none().size(u(14.)).text_color(rgb(fg)))
         })
         .child(div().flex_1().min_w_0().truncate().child(label.into()))
+}
+
+/// Applies the distinct keyboard-focus indicator (2px left accent rail + tinted wash)
+/// on a context menu row so keyboard navigation reads separately from plain mouse hover.
+pub fn apply_menu_focus(el: Stateful<Div>, active: bool, danger: bool) -> Stateful<Div> {
+    if !active {
+        return el;
+    }
+    let rail = if danger { theme::danger() } else { theme::accent() };
+    let wash = if danger { theme::danger_wash() } else { theme::accent() };
+    let fg = if danger { theme::danger_text() } else { theme::text() };
+    el.relative()
+        .bg(if danger { rgb(wash) } else { theme::wash_rgba(wash) })
+        .text_color(rgb(fg))
+        .child(
+            div()
+                .absolute()
+                .left_0()
+                .top(u(4.))
+                .bottom(u(4.))
+                .w(u(2.))
+                .rounded(u(1.))
+                .bg(rgb(rail)),
+        )
 }
 
 /// Status-coded toast banner with optional animated countdown bar (`#15 D`).

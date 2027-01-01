@@ -16,6 +16,15 @@ pub const PANEL: f32 = 440.;
 pub(super) const ZOOM_IN: std::time::Duration = std::time::Duration::from_millis(340);
 pub(super) const ZOOM_OUT: std::time::Duration = std::time::Duration::from_millis(280);
 
+/// Snapshot for 8-second undo after bulk or older-chapter read/unread marks.
+pub(super) struct ChapterUndo {
+    pub(super) label: String,
+    pub(super) marks: std::collections::BTreeMap<String, bool>,
+    pub(super) chapter_progress: std::collections::BTreeMap<String, ChapterProgress>,
+    pub(super) progress: Option<crate::store::Progress>,
+    pub(super) seq: u64,
+}
+
 /// The cover opened large.
 pub(super) struct Zoom {
     pub(super) image: Arc<gpui::RenderImage>,
