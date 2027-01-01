@@ -569,6 +569,8 @@ pub struct TextInput {
     pub numeric: bool,
     pub decimal: bool,
     pub compact: bool,
+    /// Removes outer background and border so the field blends seamlessly into a host bar (e.g. Command Palette).
+    pub borderless: bool,
     /// Shows dots instead of the text, for passwords.
     pub secret: bool,
     /// Keeps copy, cut, undo/redo, and OS IME/accessibility reads disabled even when `secret` is temporarily revealed.
@@ -625,6 +627,7 @@ impl TextInput {
             numeric: false,
             decimal: false,
             compact: false,
+            borderless: false,
             secret: false,
             sensitive: false,
             max_paste_bytes: None,
@@ -2067,6 +2070,9 @@ impl Render for TextInput {
                     .items_center()
             })
             .map(|d| {
+                if self.borderless {
+                    return d;
+                }
                 let r = crate::design::resolved();
                 match r.families.inputs {
                     crate::design::Variant::D => {

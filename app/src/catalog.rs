@@ -153,8 +153,8 @@ fn repo_tag(repos: &[extensions::Repo], repo_url: &str, key: &str) -> Option<Str
 
 fn ext_row_height_estimate(variant: Variant) -> f32 {
     match variant {
-        Variant::C => 39.,
-        Variant::D => 46.,
+        Variant::C => 52.,
+        Variant::D => 64.,
         Variant::A => 96.,
         Variant::B => 128.,
         Variant::Current => 118.,
@@ -1165,12 +1165,16 @@ impl Catalog {
         let image = self
             .icons
             .get(&self.cache, Some(Fetch::Icon), resolved.as_deref(), |c: &mut Catalog| &mut c.icons, cx);
+        let r_ic = crate::design::resolved();
         div()
             .size(u(size))
             .flex_none()
-            .rounded(u(crate::design::resolved().radii.ctrl))
+            .rounded(u(r_ic.radii.ctrl))
             .overflow_hidden()
-            .bg(rgb(theme::surface()))
+            .bg(rgb(theme::bg()))
+            .when(r_ic.edge_style != crate::design::EdgeStyle::SolidFill, |d| {
+                d.border_1().border_color(crate::ui::control_border_color(&r_ic))
+            })
             .flex()
             .items_center()
             .justify_center()
@@ -1302,7 +1306,7 @@ impl Catalog {
                 "unknown version".to_string()
             }
         } else if has_update {
-            format!("v{have} > {}", e.version)
+            format!("v{have} → {}", e.version)
         } else {
             format!("v{have}")
         };
@@ -1431,7 +1435,7 @@ impl Catalog {
         let show_pills = variant != Variant::C;
         let menu_key = format!("{id_prefix}-more");
         let menu_open = self.row_menu.as_deref() == Some(menu_key.as_str());
-        let more_btn = narrow.then(|| {
+        let more_btn = Some({
             let mk = menu_key.clone();
             let mk_close = menu_key.clone();
             let ext_rm = e.clone();
@@ -1671,7 +1675,7 @@ impl Catalog {
                 crate::ui::extension_row_shell(has_update, &r)
                     .w(u(self.card_w))
                     .max_w_full()
-                    .min_h(u(if variant == Variant::C { 34. } else { 42. }))
+                    .min_h(u(if variant == Variant::C { 44. } else { 54. }))
                     .flex()
                     .flex_col()
                     .gap(u(4.))
@@ -1688,59 +1692,59 @@ impl Catalog {
                             .w_full()
                             .min_w_0()
                             .flex()
-                            .flex_wrap()
                             .items_center()
                             .justify_between()
-                            .gap_x(u(8.))
-                            .gap_y(u(4.))
+                            .gap(u(10.))
                             .child(
                                 div()
                                     .flex_1()
-                                    .min_w(u(140.))
+                                    .min_w_0()
                                     .overflow_hidden()
                                     .flex()
                                     .items_center()
-                                    .gap(u(6.))
+                                    .gap(u(10.))
                                     .child(icon)
-                                    .child(dot_el)
-                                    .child(name_el)
-                                    .when(show_pills && trusted, |d| {
-                                        d.child(div().flex_none().child(crate::ui::status_pill("Trusted", crate::ui::StatusTone::Ok)))
-                                    })
-                                    .when(show_pills && nsfw_flag, |d| {
-                                        d.child(div().flex_none().child(crate::ui::status_pill("18+", crate::ui::StatusTone::Danger)))
-                                    })
-                                    .when(show_pills && !nsfw_flag && mixed_flag, |d| {
-                                        d.child(div().flex_none().child(crate::ui::status_pill("Mixed", crate::ui::StatusTone::Warn)))
-                                    })
-                                    .when(show_pills, |d| d.children(health_pill_el)),
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(u(2.))
+                                            .child(
+                                                div()
+                                                    .w_full()
+                                                    .min_w_0()
+                                                    .overflow_hidden()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap(u(6.))
+                                                    .child(dot_el)
+                                                    .child(name_el)
+                                                    .when(show_pills && !trusted, |d| {
+                                                        d.child(div().flex_none().child(crate::ui::status_pill("Untrusted", crate::ui::StatusTone::Warn)))
+                                                    })
+                                                    .when(show_pills && nsfw_flag, |d| {
+                                                        d.child(div().flex_none().child(crate::ui::status_pill("18+", crate::ui::StatusTone::Danger)))
+                                                    })
+                                                    .when(show_pills && !nsfw_flag && mixed_flag, |d| {
+                                                        d.child(div().flex_none().child(crate::ui::status_pill("Mixed", crate::ui::StatusTone::Warn)))
+                                                    })
+                                                    .when(show_pills, |d| d.children(health_pill_el)),
+                                            )
+                                            .when(!meta_display_empty(&lang_display), |d| d.child(meta_el)),
+                                    ),
                             )
-                            .child(if narrow {
+                            .child({
+                                let _ = (narrow, pin, test_btn, settings, remove);
                                 let primary = update.or(browse_btn);
                                 div()
                                     .flex_none()
                                     .flex()
                                     .items_center()
-                                    .gap(u(6.))
-                                    .when(!meta_display_empty(&lang_display), |d| d.child(meta_el))
+                                    .gap(u(4.))
                                     .children(primary)
                                     .children(more_btn)
-                            } else {
-                                div()
-                                    .flex_none()
-                                    .max_w_full()
-                                    .flex()
-                                    .flex_wrap()
-                                    .items_center()
-                                    .justify_end()
-                                    .gap(u(4.))
-                                    .child(meta_el)
-                                    .child(pin)
-                                    .children(update)
-                                    .children(test_btn)
-                                    .children(browse_btn)
-                                    .children(settings)
-                                    .child(remove)
                             }),
                     )
                     .children(error.map(|err| {
@@ -1795,8 +1799,8 @@ impl Catalog {
                                                     .child(e.name.clone()),
                                             )
                                             .child(dot_el)
-                                            .when(variant != Variant::Current && trusted, |d| {
-                                                d.child(div().flex_none().child(crate::ui::status_pill("Trusted", crate::ui::StatusTone::Ok)))
+                                            .when(variant != Variant::Current && !trusted, |d| {
+                                                d.child(div().flex_none().child(crate::ui::status_pill("Untrusted", crate::ui::StatusTone::Warn)))
                                             })
                                             .when(variant != Variant::Current && nsfw_flag, |d| {
                                                 d.child(div().flex_none().child(crate::ui::status_pill("18+", crate::ui::StatusTone::Danger)))
@@ -1840,29 +1844,17 @@ impl Catalog {
                             .tooltip(move |_, cx| cx.new(|_| crate::Tip(err_tip.clone())).into())
                             .child(err)
                     }))
-                    .child(if narrow {
+                    .child({
+                        let _ = (narrow, test_btn, settings, remove);
                         let primary = update.or(browse_btn);
                         div()
                             .w_full()
                             .flex()
                             .items_center()
                             .justify_end()
-                            .gap(u(6.))
+                            .gap(u(4.))
                             .children(primary)
                             .children(more_btn)
-                    } else {
-                        div()
-                            .w_full()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .justify_end()
-                            .gap(u(6.))
-                            .children(update)
-                            .children(test_btn)
-                            .children(browse_btn)
-                            .children(settings)
-                            .child(remove)
                     })
                     .into_any_element()
             }
@@ -1966,7 +1958,7 @@ impl Catalog {
                                                 .tooltip(move |_, cx| cx.new(|_| crate::Tip(name_tip.clone())).into())
                                                 .child(e.name.clone()),
                                         )
-                                        .when(trusted, |d| d.child(crate::ui::status_pill("Trusted", crate::ui::StatusTone::Ok)))
+                                        .when(!trusted, |d| d.child(crate::ui::status_pill("Untrusted", crate::ui::StatusTone::Warn)))
                                         .when(e.nsfw, |d| d.child(crate::ui::status_pill("18+", crate::ui::StatusTone::Danger)))
                                         .when(!e.nsfw && e.mixed, |d| d.child(crate::ui::status_pill("Mixed", crate::ui::StatusTone::Warn))),
                                 )
@@ -2026,13 +2018,13 @@ impl Catalog {
             .w(u(self.card_w))
             .max_w_full()
             .min_h(u(match variant {
-                Variant::C => 34.,
-                Variant::D => 42.,
+                Variant::C => 44.,
+                Variant::D => 54.,
                 _ => 58.,
             }))
             .flex()
             .items_center()
-            .gap(u(if matches!(variant, Variant::C | Variant::D) { 8. } else { 12. }))
+            .gap(u(10.))
             .hover(move |s| {
                 let s = s.bg(rgb(theme::hover()));
                 if !row_solid && variant != Variant::C {
@@ -2047,18 +2039,14 @@ impl Catalog {
                     .flex_1()
                     .min_w_0()
                     .flex()
-                    .when(matches!(variant, Variant::C | Variant::D), |d| {
-                        d.items_center().gap(u(8.))
-                    })
-                    .when(!matches!(variant, Variant::C | Variant::D), |d| {
-                        d.flex_col().gap(u(2.))
-                    })
+                    .flex_col()
+                    .gap(u(2.))
                     .child(
                         div()
+                            .w_full()
                             .flex()
                             .min_w_0()
                             .overflow_hidden()
-                            .when(matches!(variant, Variant::C | Variant::D), |d| d.flex_1())
                             .items_center()
                             .gap(u(6.))
                             .child(
@@ -2071,14 +2059,14 @@ impl Catalog {
                                     .tooltip(move |_, cx| cx.new(|_| crate::Tip(name_tip.clone())).into())
                                     .child(e.name.clone()),
                             )
-                            .when(variant != Variant::C && variant != Variant::Current && (trusted || e.nsfw || e.mixed), |d| {
+                            .when(variant != Variant::C && variant != Variant::Current && (!trusted || e.nsfw || e.mixed), |d| {
                                 d.child(
                                     div()
                                         .flex_none()
                                         .flex()
                                         .items_center()
                                         .gap(u(4.))
-                                        .when(trusted, |d| d.child(crate::ui::status_pill("Trusted", crate::ui::StatusTone::Ok)))
+                                        .when(!trusted, |d| d.child(crate::ui::status_pill("Untrusted", crate::ui::StatusTone::Warn)))
                                         .when(e.nsfw, |d| d.child(crate::ui::status_pill("18+", crate::ui::StatusTone::Danger)))
                                         .when(!e.nsfw && e.mixed, |d| d.child(crate::ui::status_pill("Mixed", crate::ui::StatusTone::Warn))),
                                 )
@@ -2089,9 +2077,8 @@ impl Catalog {
                         let lang_tip = l_click.as_ref().map(|lc| SharedString::from(format!("Filter by {}", crate::registry::lang_label(lc))));
                         div()
                             .id(SharedString::from(format!("avail-meta-{ak}")))
-                            .flex_shrink(1.)
+                            .w_full()
                             .min_w_0()
-                            .max_w(u(if matches!(variant, Variant::C | Variant::D) { 360. } else { 460. }))
                             .overflow_hidden()
                             .flex()
                             .items_center()

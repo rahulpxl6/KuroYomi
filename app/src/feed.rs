@@ -777,11 +777,19 @@ impl Feed {
                         } else {
                             "Load more"
                         };
+                        let title_h = if scrim {
+                            0.
+                        } else if divider_card && r.edge_style != crate::design::EdgeStyle::SolidFill {
+                            38. + (6. * r.density_pad_scale).round()
+                        } else {
+                            34. + (6. * r.density_pad_scale).round()
+                        };
+                        let tile_h = cover_h + title_h + if framed { (6. * r.density_pad_scale).round() * 2. } else { 0. };
                         let more_tile = {
                             let tile = div()
                                 .id(SharedString::from(format!("feed-more-{}", source.id)))
                                 .w(u(CARD))
-                                .h(u(cover_h + if framed { (6. * r.density_pad_scale).round() * 2. } else { 0. }))
+                                .h(u(tile_h))
                                 .flex_none()
                                 .rounded(u(if divider_card { r.radii.ctrl } else { r.radii.card }))
                                 .bg(rgb(theme::surface()));
@@ -1364,17 +1372,22 @@ impl Render for Feed {
             ))
             .children(cat_editor_el)
             .when(source_chips.len() > 1 || !cat_names.is_empty(), |d| {
+                let has_cats = !cat_names.is_empty();
+                let has_srcs = !source_chips.is_empty();
+                let tab_div = || div().flex_none().self_center().w(gpui::px(1.)).h(u(16.)).mx(u(4.)).bg(rgb(theme::rule()));
                 d.child(
                     div()
                         .pt(u(14.))
                         .flex()
                         .flex_wrap()
+                        .items_center()
                         .gap(u(4.))
                         .child(ui::scope_tab("feed-src-all", "All sources", None, self.filter_source.is_none() && self.filter_category.is_none()).on_click(cx.listener(|this, _, _, cx| {
                             this.filter_source = None;
                             this.filter_category = None;
                             cx.notify();
                         })))
+                        .when(has_cats, |d| d.child(tab_div()))
                         .children(cat_names.into_iter().map(|cname| {
                             let on = self.filter_category.as_deref() == Some(cname.as_str());
                             let cname_c = cname.clone();
@@ -1385,6 +1398,7 @@ impl Render for Feed {
                                 cx.notify();
                             }))
                         }))
+                        .when(has_srcs, |d| d.child(tab_div()))
                         .children(source_chips.into_iter().map(|(sid, sname)| {
                             let on = self.filter_source.as_deref() == Some(sid.as_str());
                             let id = SharedString::from(format!("feed-src-item-{sid}"));

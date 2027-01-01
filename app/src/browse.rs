@@ -842,33 +842,40 @@ impl Render for Browse {
         let failed_view = div()
             .flex_1()
             .flex()
-            .flex_col()
             .items_center()
             .justify_center()
-            .gap_2()
+            .px(u(PAD))
             .pb(u(80.))
-            .child(div().text_size(u(48.)).text_color(rgb(theme::muted())).child("( x_x )"))
-            .child(div().text_size(u(18.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(theme::text())).child("The shelf won't open"))
-            .child(div().max_w(u(560.)).text_color(rgb(theme::danger_text())).child(self.status.clone()))
-            .child(div().pt(u(12.)).flex().flex_wrap().justify_center().gap_2().child(
-                ui::action_button("retry", "Try again", ui::ButtonTone::Secondary)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                this.failed = false;
-                this.load_next_page(cx);
-            }))));
+            .child(ui::empty_state(
+                "icons/warning.svg",
+                "The shelf won't open",
+                self.status.clone(),
+                Some(
+                    ui::action_button("retry", "Try again", ui::ButtonTone::Secondary)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.failed = false;
+                            this.load_next_page(cx);
+                        }))
+                        .into_any_element(),
+                ),
+            ));
         let placeholder = div()
             .flex_1()
             .flex()
-            .flex_col()
             .items_center()
             .justify_center()
-            .gap_2()
+            .px(u(PAD))
             .pb(u(80.))
-            .child(div().text_size(u(48.)).text_color(rgb(theme::muted())).child("( o_O )"))
-            .child(div().text_size(u(18.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(theme::text())).child("The shelf is empty"))
-            .child(div().text_color(rgb(theme::muted())).child(hint))
-            .when(self.has_next, |d| d.child(segment("more-hidden", "Load more", false)
-                .on_click(cx.listener(|this, _, _, cx| this.load_next_page(cx)))));
+            .child(ui::empty_state(
+                "icons/book-open.svg",
+                "The shelf is empty",
+                hint,
+                self.has_next.then(|| {
+                    segment("more-hidden", "Load more", false)
+                        .on_click(cx.listener(|this, _, _, cx| this.load_next_page(cx)))
+                        .into_any_element()
+                }),
+            ));
 
         let mut actions: Vec<gpui::AnyElement> = Vec::new();
         if let Some(el) = refresh {
@@ -972,45 +979,16 @@ impl Render for Browse {
                     .w_full()
                     .px(u(PAD))
                     .pt(u(ui::TOP_PAD))
-                    .pb(u(10.))
-                    .border_b_1()
-                    .border_color(rgb(theme::rule()))
                     .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_between()
-                    .gap(u(12.))
+                    .items_start()
+                    .gap(u(8.))
+                    .child(div().pt(u(2.)).child(back_btn))
                     .child(
                         div()
+                            .flex_1()
                             .min_w_0()
-                            .flex()
-                            .items_baseline()
-                            .gap(u(10.))
-                            .child(div().self_center().child(back_btn))
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .font_family(crate::fonts::display())
-                                    .text_size(u(28.))
-                                    .line_height(u(30.))
-                                    .font_weight(FontWeight::EXTRA_BOLD)
-                                    .text_color(rgb(theme::text()))
-                                    .child(title.to_uppercase()),
-                            )
-                            .when_some(note_opt, |d, n| {
-                                d.child(
-                                    div()
-                                        .flex_none()
-                                        .font_family(crate::fonts::sans())
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_size(u(13.))
-                                        .text_color(rgb(theme::muted()))
-                                        .child(n),
-                                )
-                            }),
-                    )
-                    .child(div().flex().flex_wrap().items_center().gap(u(8.)).children(actions)),
+                            .child(ui::page_header_bar(&title, None, note_opt, actions)),
+                    ),
             )
             .when(self.failed && !broken, |d| {
                 d.child(

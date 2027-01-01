@@ -613,14 +613,14 @@ impl Library {
                 .child(format!("{month} {year_str}"))
                 .child(nav("forecast-today", None, None, Some("Today"), None))
                 .child(nav("forecast-next", Some("icons/chevron.svg"), Some(true), None, Some(end))))
-            .child(div().flex().children(["M","T","W","T","F","S","S"].map(|d|
-                div().flex_1().text_center().text_size(u(12.)).text_color(rgb(theme::muted())).child(d))))
+            .child(div().flex().children(["Mon","Tue","Wed","Thu","Fri","Sat","Sun"].map(|d|
+                div().flex_1().text_center().font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(theme::muted())).child(d))))
             .children((first..end).step_by(7).map(|week| div().flex().gap(u(3.)).children((week..week+7).map(|day| {
                 let n = counts.get(&day).copied().unwrap_or_default();
                 let selected = self.panels.day == Some(day);
                 let r_d = crate::design::resolved();
                 div().id(("forecast", day as usize)).flex_1().h(u(47.)).rounded(u(if r_d.radius_scale == 0.0 { 0. } else { 7. * r_d.radius_scale })).flex().flex_col().items_center()
-                    .justify_center().text_size(u(13.)).when((start..end).contains(&day), |d| d
+                    .justify_center().gap(u(2.)).text_size(u(13.)).when((start..end).contains(&day), |d| d
                         .bg(if selected {
                             theme::wash_rgba(theme::accent())
                         } else if day == today {
@@ -640,7 +640,7 @@ impl Library {
                         })
                         .child((day - start + 1).to_string())
                         .when(n > 0, |d| d.cursor_pointer()
-                            .child(div().text_color(rgb(theme::accent_text())).text_size(u(11.)).child(format!("{n}")))
+                            .child(crate::ui::badge_count(format!("{n}"), selected))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.panels.day = (!selected).then_some(day);
                                 cx.notify();
@@ -653,7 +653,16 @@ impl Library {
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .when(entries.is_empty(), |d| d.child("No predicted releases this month."))
+            .when(entries.is_empty(), |d| {
+                d.child(
+                    div().pr(u(20.)).pt(u(24.)).child(crate::ui::empty_state(
+                        "icons/calendar.svg",
+                        "No predicted releases",
+                        "No upcoming chapter releases are predicted for this month.",
+                        None,
+                    )),
+                )
+            })
             .when(!entries.is_empty(), |d| {
                 d.child(
                     gpui::uniform_list(
@@ -674,16 +683,37 @@ impl Library {
                     } else {
                         cover(image, "", 34., 50., 0)
                     };
-                    let heading = if r > 0 && entries[r-1].0 == day { String::new() } else {
-                        let when = match day - today {
-                            n if n <= 0 => "Today".into(), 1 => "Tomorrow".into(), n => format!("In {n} days"),
-                        };
-                        format!("{month} {} · {when} [{}]", day - start + 1, counts[&day])
+                    let same_day = r > 0 && entries[r - 1].0 == day;
+                    let when = match day - today {
+                        n if n <= 0 => "Today".into(),
+                        1 => "Tomorrow".into(),
+                        n => format!("In {n} days"),
                     };
-                    div().id(("release", i)).h(u(84.)).cursor_pointer().rounded(u(crate::design::resolved().radii.ctrl)).px(u(8.)).pr(u(18.))
+                    let head_text = format!("{month} {} · {when}", day - start + 1);
+                    let day_count = counts[&day];
+                    div()
+                        .id(("release", i))
+                        .h(u(76.))
+                        .cursor_pointer()
+                        .rounded(u(crate::design::resolved().radii.ctrl))
+                        .px(u(8.))
+                        .pr(u(20.))
+                        .flex()
+                        .flex_col()
+                        .justify_center()
+                        .gap(u(4.))
                         .hover(|d| d.bg(rgb(theme::hover())))
-                        .child(div().h(u(22.)).text_size(u(12.)).text_color(rgb(theme::accent_text())).child(heading))
-                        .child(div().flex().items_center().gap(u(10.)).child(art)
+                        .when(!same_day, |d| {
+                            d.child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(u(6.))
+                                    .child(div().text_size(u(12.)).font_weight(FontWeight::MEDIUM).text_color(rgb(theme::accent_text())).child(head_text))
+                                    .child(crate::ui::badge_count(format!("{day_count}"), false)),
+                            )
+                        })
+                        .child(div().flex().items_center().gap(u(10.)).when(same_day, |d| d.pl(u(12.)).border_l_2().border_color(rgb(theme::rule()))).child(art)
                             .child(div().flex_1().min_w_0()
                                 .child(div().truncate().text_size(u(14.)).child(title))
                                 .child(div().truncate().text_size(u(12.)).text_color(rgb(theme::muted())).child(source))))
@@ -744,10 +774,18 @@ impl Library {
                             .track_scroll(&self.panels.migrate_src_scroll)
                 .when(rows.is_empty(), |d| d.child("No matching sources."))
                 .children(rows.into_iter().enumerate().map(|(i, (name, missing, indices))| {
-                    let name = if missing { format!("!  {name}") } else { name };
-                    div().id(("migrate-source", i)).py(u(14.)).px(u(8.)).cursor_pointer()
-                        .hover(|d| d.bg(rgb(theme::hover()))).flex().items_center().justify_between()
-                        .child(name)
+                    div().id(("migrate-source", i)).py(u(14.)).px(u(8.)).pr(u(20.)).cursor_pointer()
+                        .hover(|d| d.bg(rgb(theme::hover()))).flex().items_center().justify_between().gap(u(8.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .items_center()
+                                .gap(u(6.))
+                                .child(div().min_w_0().truncate().child(name))
+                                .when(missing, |d| d.child(crate::ui::status_pill("Uninstalled", crate::ui::StatusTone::Warn))),
+                        )
                         .child(
                             div().flex().items_center().gap(u(6.))
                                 .child(indices.len().to_string())

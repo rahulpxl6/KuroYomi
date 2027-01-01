@@ -251,11 +251,57 @@ impl Library {
             return None;
         }
         let all_groups = self.duplicate_groups(cx);
-        let total_groups = all_groups.len();
-        let total_entries: usize = all_groups.iter().map(|(_, _, v)| v.len()).sum();
+        let is_same_tracker = |reason: &str| reason.to_ascii_lowercase().contains("track");
+        let group_has_uninstalled = |indices: &[usize]| -> bool {
+            let reg = self.registry.read(cx);
+            indices.iter().any(|&i| {
+                let s = &self.series[i];
+                !reg.source_or_saved(&s.source, &s.source_name).installed
+            })
+        };
+        let n_all = all_groups.len();
+        let n_track = all_groups.iter().filter(|(_, r, _)| is_same_tracker(r)).count();
+        let n_uninst = all_groups.iter().filter(|(_, _, idxs)| group_has_uninstalled(idxs)).count();
+        let filtered_groups: Vec<(String, String, Vec<usize>)> = all_groups
+            .into_iter()
+            .filter(|(_, reason, indices)| match self.dupes_filter {
+                1 => is_same_tracker(reason),
+                2 => group_has_uninstalled(indices),
+                _ => true,
+            })
+            .collect();
+        let total_groups = filtered_groups.len();
+        let total_entries: usize = filtered_groups.iter().map(|(_, _, v)| v.len()).sum();
         let groups_shown = total_groups.min(self.dupes_limit.max(30));
         let remaining_groups = total_groups.saturating_sub(groups_shown);
-        let groups = &all_groups[..groups_shown];
+        let groups = &filtered_groups[..groups_shown];
+        type SeriesKey = (String, String);
+        type MergePlan = (SeriesKey, Vec<SeriesKey>);
+        let merge_all_batch: Vec<MergePlan> = filtered_groups
+            .iter()
+            .map(|(norm_key, _, indices)| {
+                let entries: Vec<Series> = indices.iter().map(|&i| self.series[i].clone()).collect();
+                let dl_counts: Vec<usize> = indices.iter().map(|&i| self.downloads_of(i)).collect();
+                let installed_flags: Vec<bool> = {
+                    let reg = self.registry.read(cx);
+                    entries.iter().map(|s| reg.source_or_saved(&s.source, &s.source_name).installed).collect()
+                };
+                let best_idx = Store::best_duplicate_index(
+                    &entries,
+                    &|src_id| entries.iter().position(|e| e.source == src_id).is_some_and(|p| installed_flags[p]),
+                    &dl_counts,
+                );
+                let default_keep = (entries[best_idx].source.clone(), entries[best_idx].url().to_string());
+                let keep = self
+                    .dupes_keep
+                    .get(norm_key)
+                    .filter(|k| entries.iter().any(|e| e.source == k.0 && e.url() == k.1))
+                    .cloned()
+                    .unwrap_or(default_keep);
+                let keys = entries.iter().map(|e| (e.source.clone(), e.url().to_string())).collect();
+                (keep, keys)
+            })
+            .collect();
         let cat_names: HashMap<i64, String> = {
             let store = self.store.read(cx);
             let hidden = &store.prefs().hidden_categories;
@@ -292,6 +338,34 @@ impl Library {
             let all_keys: Vec<(String, String)> = entries.iter().map(|e| (e.source.clone(), e.url().to_string())).collect();
             let keep_for_merge = chosen_keep.clone();
             let title_for_merge = group_title.clone();
+            let kept_idx = entries
+                .iter()
+                .position(|e| e.source == chosen_keep.0 && e.url() == chosen_keep.1)
+                .unwrap_or(best_idx);
+            let kept_ch = entries[kept_idx].chapters.len();
+            let max_other_ch = entries
+                .iter()
+                .enumerate()
+                .filter(|&(idx, _)| idx != kept_idx)
+                .map(|(_, e)| e.chapters.len())
+                .max()
+                .unwrap_or(0);
+            let delta_ch = max_other_ch.saturating_sub(kept_ch);
+            let kept_has_cover = entries[kept_idx]
+                .manga["thumbnailUrl"]
+                .as_str()
+                .is_some_and(|u| !u.is_empty());
+            let other_has_cover = entries
+                .iter()
+                .enumerate()
+                .filter(|&(idx, _)| idx != kept_idx)
+                .any(|(_, e)| e.manga["thumbnailUrl"].as_str().is_some_and(|u| !u.is_empty()));
+            let merge_delta = match (delta_ch > 0, !kept_has_cover && other_has_cover) {
+                (true, true) => format!("+{delta_ch} ch · cover"),
+                (true, false) => format!("+{delta_ch} ch"),
+                (false, true) => "fills cover".to_string(),
+                (false, false) => "same max ch".to_string(),
+            };
             let mut rows = Vec::with_capacity(entries.len());
             for (ei, &si) in indices.iter().enumerate() {
                 let s = &entries[ei];
@@ -391,7 +465,7 @@ impl Library {
                     div()
                         .p(u(12.))
                         .rounded(u(r_dp.radii.ctrl))
-                        .bg(rgb(theme::surface())),
+                        .bg(rgb(theme::panel_bg())),
                     &r_dp,
                     r_dp.radii.ctrl,
                 )
@@ -401,11 +475,19 @@ impl Library {
                     .child(
                         div()
                             .flex()
+                            .flex_wrap()
                             .items_center()
                             .gap(u(8.))
                             .child(div().flex_1().min_w_0().text_size(u(14.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(theme::text())).truncate().child(group_title))
                             .child(crate::ui::status_pill(reason.clone(), crate::ui::StatusTone::Neutral))
                             .child(crate::ui::badge_count(format!("{} entries", entries.len()), false))
+                            .child(
+                                div()
+                                    .font_family(crate::fonts::mono())
+                                    .text_size(u(11.))
+                                    .text_color(rgb(if delta_ch > 0 { theme::accent_text() } else { theme::faint() }))
+                                    .child(merge_delta),
+                            )
                             .child({
                                 let key = format!("dupe:{norm_key}");
                                 let norm_arm = key.clone();
@@ -478,6 +560,80 @@ impl Library {
                                 .text_size(u(12.5))
                                 .text_color(rgb(theme::muted()))
                                 .child("Pick the entry to keep in each group. Read marks, bookmarks, categories, trackers, and newer progress merge by chapter number. Downloads on disk are never deleted."),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .justify_between()
+                                .gap(u(8.))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_wrap()
+                                        .items_center()
+                                        .gap(u(6.))
+                                        .child(crate::ui::filter_chip_compact("dupe-f-all", format!("All ({n_all})"), self.dupes_filter == 0).on_click(cx.listener(|this, _, _, cx| {
+                                            this.dupes_filter = 0;
+                                            this.dupes_limit = 30;
+                                            cx.notify();
+                                        })))
+                                        .child(crate::ui::filter_chip_compact("dupe-f-track", format!("Same tracker ({n_track})"), self.dupes_filter == 1).on_click(cx.listener(|this, _, _, cx| {
+                                            this.dupes_filter = 1;
+                                            this.dupes_limit = 30;
+                                            cx.notify();
+                                        })))
+                                        .child(crate::ui::filter_chip_compact("dupe-f-uninst", format!("Uninstalled ({n_uninst})"), self.dupes_filter == 2).on_click(cx.listener(|this, _, _, cx| {
+                                            this.dupes_filter = 2;
+                                            this.dupes_limit = 30;
+                                            cx.notify();
+                                        }))),
+                                )
+                                .when(!merge_all_batch.is_empty(), |d| {
+                                    let armed_all = self.confirm_item.as_deref() == Some("dupe-merge-all");
+                                    d.child(
+                                        crate::ui::confirm_button_compact(
+                                            "dupe-merge-all",
+                                            format!("Merge all recommended ({})", merge_all_batch.len()),
+                                            "Confirm merge all?",
+                                            armed_all,
+                                        )
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            if this.confirm_item.as_deref() != Some("dupe-merge-all") {
+                                                this.confirm_item = Some("dupe-merge-all".into());
+                                                this.confirm_item_task = Some(cx.spawn(async move |this, cx| {
+                                                    cx.background_executor().timer(crate::ui::CONFIRM_FOR).await;
+                                                    let _ = this.update(cx, |this, cx| {
+                                                        if this.confirm_item.as_deref() == Some("dupe-merge-all") {
+                                                            this.confirm_item = None;
+                                                            this.confirm_item_task = None;
+                                                            cx.notify();
+                                                        }
+                                                    });
+                                                }));
+                                                cx.notify();
+                                                return;
+                                            }
+                                            this.confirm_item = None;
+                                            this.confirm_item_task = None;
+                                            let mut merged_total = 0usize;
+                                            let groups_n = merge_all_batch.len();
+                                            this.store.update(cx, |s, cx| {
+                                                for (keep, keys) in &merge_all_batch {
+                                                    merged_total += s.merge_duplicate_group(keep, keys, cx);
+                                                }
+                                            });
+                                            this.dupes_note = format!(
+                                                "Merged {merged_total} {} across {groups_n} {}. Downloads were untouched.",
+                                                if merged_total == 1 { "duplicate" } else { "duplicates" },
+                                                if groups_n == 1 { "group" } else { "groups" },
+                                            );
+                                            this.relayout = true;
+                                            cx.notify();
+                                        })),
+                                    )
+                                }),
                         )
                         .when(self.disk_scan.is_some(), |d| {
                             d.child(

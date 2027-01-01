@@ -119,6 +119,7 @@ fn palette_chrome_h_logical(box_w_logical: f32, compact_footer: bool) -> f32 {
     }
 }
 
+#[cfg(test)]
 fn palette_list_height(rows: &[PaletteRow], row_h_logical: f32, box_max_h: f32, chrome_h: f32, zoom: f32) -> f32 {
     let z = zoom.max(0.01);
     let max_list_h = (box_max_h - chrome_h).max(0.);
@@ -256,11 +257,58 @@ pub struct Palette {
     _subs: Vec<Subscription>,
 }
 
+fn entry_icon(go: &Go) -> &'static str {
+    match go {
+        Go::Series(_, _) => "icons/book-open.svg",
+        Go::Source(_) => "icons/globe.svg",
+        Go::Tab(Tab::Library) => "icons/home.svg",
+        Go::Tab(Tab::Updates) => "icons/refresh.svg",
+        Go::Tab(Tab::History) => "icons/clock.svg",
+        Go::Tab(Tab::Saved) => "icons/archive.svg",
+        Go::Tab(Tab::Browse) => "icons/globe.svg",
+        Go::Tab(Tab::Downloads) => "icons/download.svg",
+        Go::Tab(Tab::Extensions) => "icons/layers.svg",
+        Go::Tab(Tab::Stats) => "icons/grid.svg",
+        Go::Tab(Tab::Feed) => "icons/zap.svg",
+        Go::Tab(Tab::Search) => "icons/search.svg",
+        Go::Tab(Tab::Settings) => "icons/wrench.svg",
+        Go::BrowseSub(BrowseSub::Sources) => "icons/globe.svg",
+        Go::BrowseSub(BrowseSub::Extensions) => "icons/layers.svg",
+        Go::BrowseSub(BrowseSub::Migrate) => "icons/refresh.svg",
+        Go::SettingsPage(page) => {
+            use crate::settings::SettingsPage;
+            match page {
+                SettingsPage::Appearance => "icons/palette.svg",
+                SettingsPage::Library => "icons/grid.svg",
+                SettingsPage::Reader => "icons/book-open.svg",
+                SettingsPage::Downloads => "icons/download.svg",
+                SettingsPage::Tracking => "icons/bookmark.svg",
+                SettingsPage::Connections => "icons/globe.svg",
+                SettingsPage::Browse => "icons/search.svg",
+                SettingsPage::DataStorage => "icons/archive.svg",
+                SettingsPage::Security => "icons/lock.svg",
+                SettingsPage::Advanced => "icons/wrench.svg",
+                SettingsPage::About => "icons/sparkle.svg",
+            }
+        }
+        Go::DesignStudio | Go::LogoStudio => "icons/palette.svg",
+        Go::Search(_) | Go::SearchAll(_) => "icons/search.svg",
+        Go::Sync | Go::RefreshLibrary => "icons/refresh.svg",
+        Go::ToggleIncognito => "icons/eye-off.svg",
+        Go::RandomSeries => "icons/sparkle.svg",
+        Go::Shortcuts => "icons/keyboard.svg",
+        Go::LockApp => "icons/lock.svg",
+        Go::OpenDataFolder => "icons/icon-folder.svg",
+        Go::Theme(_) => "icons/palette.svg",
+    }
+}
+
 impl Root {
     pub(crate) fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let input = cx.new(|cx| {
             let mut i = TextInput::new("Series, sources, or something to do…", cx);
             i.icon = true;
+            i.borderless = true;
             i
         });
         input.update(cx, |i, cx| i.focus(window, cx));
@@ -338,7 +386,10 @@ impl Root {
             .filter(|s| store.is_visible(crate::store::Area::Library, s, false))
             .filter(|s| {
                 let disp = store.display_title(&s.source, s.url(), s.title());
-                hit(disp) || hit(s.title()) || hit(&s.source_name)
+                let author = s.manga["author"].as_str().unwrap_or("");
+                let artist = s.manga["artist"].as_str().unwrap_or("");
+                let genre = s.manga["genre"].as_str().unwrap_or("");
+                hit(disp) || hit(s.title()) || hit(&s.source_name) || hit(author) || hit(artist) || hit(genre)
             })
             .map(|s| {
                 let title = store.display_title(&s.source, s.url(), s.title()).to_string();
@@ -606,18 +657,20 @@ impl Root {
         }
     }
 
-    fn palette_row(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn palette_row(&mut self, ix: usize, scroll_pad: f32, row_count: usize, cx: &mut Context<Self>) -> AnyElement {
         let r = design::resolved();
         let variant = r.families.palette;
         let show_covers = palette_show_covers(variant);
         let row_h = palette_row_h_logical(variant);
-        let (row_kind, on, label, subtitle, hint, cover_meta) = {
+        let pad_top = if ix == 0 { PALETTE_LIST_PAD_LOGICAL } else { 0. };
+        let pad_bot = if ix + 1 == row_count { PALETTE_LIST_PAD_LOGICAL } else { 0. };
+        let (row_kind, on, label, subtitle, hint, cover_meta, icon_path) = {
             let Some(p) = self.palette.as_ref() else { return div().into_any_element() };
             match p.rows.get(ix).copied() {
-                Some(PaletteRow::Header(group)) => (Some(group), false, String::new(), None, String::new(), None),
+                Some(PaletteRow::Header(group)) => (Some(group), false, String::new(), None, String::new(), None, ""),
                 Some(PaletteRow::Entry(i)) => {
                     let Some(e) = p.entries.get(i) else { return div().into_any_element() };
-                    (None, i == p.selected, e.label.clone(), e.subtitle.clone(), e.hint.clone(), e.cover.clone())
+                    (None, i == p.selected, e.label.clone(), e.subtitle.clone(), e.hint.clone(), e.cover.clone(), entry_icon(&e.go))
                 }
                 None => return div().into_any_element(),
             }
@@ -626,12 +679,13 @@ impl Root {
             return div()
                 .id(("pick-hdr", ix))
                 .w_full()
-                .h(u(PALETTE_HEADER_H_LOGICAL))
+                .h(u(PALETTE_HEADER_H_LOGICAL + pad_top + pad_bot))
+                .pl(u(16.))
+                .pr(u(scroll_pad + 10.))
+                .pt(u(10. + pad_top))
+                .pb(u(4. + pad_bot))
                 .min_w_0()
                 .truncate()
-                .px(u(10.))
-                .pt(u(10.))
-                .pb(u(4.))
                 .font_family(crate::fonts::mono())
                 .text_size(u(10.5))
                 .text_color(rgb(theme::faint()))
@@ -643,58 +697,70 @@ impl Root {
             Some(PaletteRow::Entry(i)) => i,
             _ => return div().into_any_element(),
         };
-        let thumb_el = if show_covers {
-            cover_meta.map(|cm| {
-                let image = if let Some(path) = cm.override_cover {
-                    let key = format!("ovcover:{}:{}", cm.ov_gen, path.display());
-                    self.palette_covers.get(
-                        &self.cache,
-                        Some(covers::Fetch::File(path)),
-                        Some(&key),
-                        |root: &mut Root| &mut root.palette_covers,
-                        cx,
-                    )
-                } else {
-                    let src = self.registry.read(cx).source(&cm.source_id);
-                    self.palette_covers.get(
-                        &self.cache,
-                        src.map(covers::Fetch::Cover),
-                        cm.thumb_url.as_deref(),
-                        |root: &mut Root| &mut root.palette_covers,
-                        cx,
-                    )
-                };
-                let thumb_r = r.radii.badge.min(4.);
-                let initial = cm.title.chars().next().unwrap_or('?').to_uppercase().to_string();
-                match image {
-                    Some(img) => div()
-                        .flex_none()
-                        .w(u(22.))
-                        .h(u(30.))
-                        .rounded(u(thumb_r))
-                        .overflow_hidden()
-                        .bg(rgb(theme::hover()))
-                        .child(gpui::img(img).size_full().object_fit(gpui::ObjectFit::Cover))
-                        .into_any_element(),
-                    None => div()
-                        .flex_none()
-                        .w(u(22.))
-                        .h(u(30.))
-                        .rounded(u(thumb_r))
-                        .bg(rgb(theme::hover()))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .font_family(crate::fonts::display())
-                        .text_size(u(11.))
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(rgb(theme::muted()))
-                        .child(initial)
-                        .into_any_element(),
-                }
-            })
+        // Uniform 22px leading icon slot across ALL groups so text edges align pixel-for-pixel (`Palette A`).
+        let lead_el: AnyElement = if show_covers && let Some(cm) = cover_meta {
+            let image = if let Some(path) = cm.override_cover {
+                let key = format!("ovcover:{}:{}", cm.ov_gen, path.display());
+                self.palette_covers.get(
+                    &self.cache,
+                    Some(covers::Fetch::File(path)),
+                    Some(&key),
+                    |root: &mut Root| &mut root.palette_covers,
+                    cx,
+                )
+            } else {
+                let src = self.registry.read(cx).source(&cm.source_id);
+                self.palette_covers.get(
+                    &self.cache,
+                    src.map(covers::Fetch::Cover),
+                    cm.thumb_url.as_deref(),
+                    |root: &mut Root| &mut root.palette_covers,
+                    cx,
+                )
+            };
+            let thumb_r = r.radii.badge.min(4.);
+            let initial = cm.title.chars().next().unwrap_or('?').to_uppercase().to_string();
+            match image {
+                Some(img) => div()
+                    .flex_none()
+                    .w(u(22.))
+                    .h(u(30.))
+                    .rounded(u(thumb_r))
+                    .overflow_hidden()
+                    .bg(rgb(theme::hover()))
+                    .child(gpui::img(img).size_full().object_fit(gpui::ObjectFit::Cover))
+                    .into_any_element(),
+                None => div()
+                    .flex_none()
+                    .w(u(22.))
+                    .h(u(30.))
+                    .rounded(u(thumb_r))
+                    .bg(rgb(theme::hover()))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .font_family(crate::fonts::display())
+                    .text_size(u(11.))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(rgb(theme::muted()))
+                    .child(initial)
+                    .into_any_element(),
+            }
         } else {
-            None
+            div()
+                .flex_none()
+                .w(u(22.))
+                .h(u(22.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    gpui::svg()
+                        .path(icon_path)
+                        .size(u(14.))
+                        .text_color(rgb(if on { theme::accent_text() } else { theme::muted() })),
+                )
+                .into_any_element()
         };
         let label_tip = label.clone();
         let hint_tip = hint.clone();
@@ -726,38 +792,55 @@ impl Root {
         let enter_cap = crate::ui::shortcut_enter();
         let show_enter_cap = on && variant != design::Variant::Current && hint != enter_cap;
         div()
-            .id(("pick", i))
             .w_full()
-            .h(u(row_h))
-            .min_w_0()
-            .flex()
-            .items_center()
-            .gap(u(10.))
-            .px(u(10.))
-            .rounded(u(r.radii.ctrl))
-            .text_color(rgb(if on { theme::text() } else { theme::body() }))
-            .when(on, |d| d.bg(active_bg))
-            .when(!on, |d| d.hover(|d| d.bg(rgb(theme::hover()))))
-            .cursor_pointer()
-            .children(thumb_el)
-            .child(text_col)
-            .when(!hint.is_empty(), |d| {
-                d.child(
-                    div()
-                        .id(("pick-hint", i))
-                        .min_w_0()
-                        .max_w(u(180.))
-                        .truncate()
-                        .text_right()
-                        .font_family(crate::fonts::mono())
-                        .text_size(u(11.))
-                        .text_color(rgb(theme::faint()))
-                        .tooltip(move |_, cx| cx.new(|_| crate::Tip(hint_tip.clone().into())).into())
-                        .child(hint),
-                )
-            })
-            .when(show_enter_cap, |d| d.child(crate::ui::kbd(enter_cap)))
-            .on_click(cx.listener(move |this, _, window, cx| this.pick(Some(i), window, cx)))
+            .pl(u(6.))
+            .pr(u(scroll_pad))
+            .pt(u(pad_top))
+            .pb(u(pad_bot))
+            .child(
+                div()
+                    .id(("pick", i))
+                    .w_full()
+                    .h(u(row_h))
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(u(10.))
+                    .px(u(10.))
+                    .rounded(u(r.radii.ctrl))
+                    .text_color(rgb(if on { theme::text() } else { theme::body() }))
+                    .when(on, |d| d.bg(active_bg))
+                    .when(!on, |d| d.hover(|d| d.bg(rgb(theme::hover()))))
+                    .cursor_pointer()
+                    .child(lead_el)
+                    .child(text_col)
+                    .when(!hint.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .id(("pick-hint", i))
+                                .min_w_0()
+                                .max_w(u(180.))
+                                .truncate()
+                                .text_right()
+                                .font_family(crate::fonts::mono())
+                                .text_size(u(11.))
+                                .text_color(rgb(theme::faint()))
+                                .tooltip(move |_, cx| cx.new(|_| crate::Tip(hint_tip.clone().into())).into())
+                                .child(hint),
+                        )
+                    })
+                    .when(show_enter_cap, |d| d.child(crate::ui::kbd(enter_cap)))
+                    .on_hover(cx.listener(move |this, over: &bool, _, cx| {
+                        if *over
+                            && let Some(p) = this.palette.as_mut()
+                            && p.selected != i
+                        {
+                            p.selected = i;
+                            cx.notify();
+                        }
+                    }))
+                    .on_click(cx.listener(move |this, _, window, cx| this.pick(Some(i), window, cx))),
+            )
             .into_any_element()
     }
 
@@ -772,7 +855,7 @@ impl Root {
         let zoom = crate::zoom();
         let layout = palette_layout(f32::from(vp.width), f32::from(vp.height), zoom, variant);
         self.sync_palette_entries(cx);
-        let (input, scroll_list, empty, list_h, list_pad) = {
+        let (input, scroll_list, empty, row_count, only_search, query_non_empty) = {
             let p = self.palette.as_mut()?;
             p.page_step = layout.page_step;
             if p.zoom_seen != zoom {
@@ -791,11 +874,12 @@ impl Root {
                 }
                 p.reset_list = false;
             }
-            let max_list_h = (layout.box_max_h - layout.chrome_h).max(0.);
-            let list_pad = if max_list_h < PALETTE_LIST_PAD_LOGICAL * 2. * zoom { 0. } else { PALETTE_LIST_PAD_LOGICAL };
-            let list_h = palette_list_height(&p.rows, row_h, layout.box_max_h, layout.chrome_h, zoom);
-            (p.input.clone(), p.list.clone(), p.rows.is_empty(), list_h, list_pad)
+            let only_search = !p.entries.is_empty() && p.entries.iter().all(|e| e.group == "SEARCH");
+            let qne = !p.input.read(cx).text.trim().is_empty();
+            (p.input.clone(), p.list.clone(), p.rows.is_empty(), p.rows.len(), only_search, qne)
         };
+        let scroll_pad = 6. + crate::ui::dynamic_scroll_gutter(f32::from(scroll_list.max_offset_for_scrollbar().y));
+        let box_h = layout.box_max_h.min(480. * zoom);
         let this = cx.entity();
         let pad_top = layout.pad_top;
         let rise_px = layout.rise_px;
@@ -861,8 +945,14 @@ impl Root {
                     let empty_input = p.input.read(cx).text.is_empty();
                     let nav = match ev.keystroke.key.as_str() {
                         "escape" if plain => {
-                            this.close_palette(window, cx);
-                            cx.stop_propagation();
+                            if !empty_input {
+                                p.input.clone().update(cx, |i, cx| i.clear(cx));
+                                cx.stop_propagation();
+                                cx.notify();
+                            } else {
+                                this.close_palette(window, cx);
+                                cx.stop_propagation();
+                            }
                             return;
                         }
                         "down" if plain => PaletteNav::Down,
@@ -890,6 +980,7 @@ impl Root {
                         div()
                             .id("palette-box")
                             .w(px(layout.box_w))
+                            .h(px(box_h))
                             .max_w_full()
                             .max_h(px(layout.box_max_h))
                             .flex()
@@ -904,48 +995,38 @@ impl Root {
                         .child(
                             div()
                                 .flex_none()
-                                .p(u(10.))
+                                .px(u(10.))
+                                .py(u(8.))
                                 .border_b_1()
                                 .border_color(rgb(theme::rule()))
                                 .flex()
                                 .items_center()
                                 .gap(u(8.))
-                                .child(div().flex_1().min_w_0().child(input))
-                                .when(variant != design::Variant::Current, |d| {
-                                    d.child(
-                                        div()
-                                            .id("palette-esc")
-                                            .flex_none()
-                                            .cursor_pointer()
-                                            .tooltip(|_, cx| cx.new(|_| crate::Tip("Close (Esc)".into())).into())
-                                            .on_click(cx.listener(|this, _, window, cx| this.close_palette(window, cx)))
-                                            .child(crate::ui::kbd("Esc")),
-                                    )
-                                })
-                                .when(variant == design::Variant::Current, |d| {
-                                    d.child(
-                                        crate::ui::icon_button_compact(
-                                            "palette-close-cur",
-                                            "icons/close.svg",
-                                            crate::ui::ButtonTone::Ghost,
-                                            crate::ui::ControlState::Normal,
-                                        )
-                                        .tooltip(|_, cx| cx.new(|_| crate::Tip("Close (Esc)".into())).into())
-                                        .on_click(cx.listener(|this, _, window, cx| this.close_palette(window, cx))),
-                                    )
-                                }),
+                                .child(div().flex_1().min_w_0().child(input)),
                         )
+                        .when(only_search && query_non_empty, |d| {
+                            d.child(
+                                div()
+                                    .flex_none()
+                                    .px(u(16.))
+                                    .py(u(8.))
+                                    .border_b_1()
+                                    .border_color(rgb(theme::rule()))
+                                    .font_family(crate::fonts::sans())
+                                    .text_size(u(12.))
+                                    .text_color(rgb(theme::muted()))
+                                    .child("No local matches — search online below."),
+                            )
+                        })
                         .child(
                             div()
                                 .relative()
-                                .flex_shrink_0()
-                                .h(px(list_h))
+                                .flex_1()
+                                .min_h_0()
                                 .w_full()
-                                .p(u(list_pad))
-                                .pr(u(list_pad + crate::ui::dynamic_scroll_gutter(f32::from(scroll_list.max_offset_for_scrollbar().y))))
                                 .when(empty, |d| d.child(div().size_full().flex().items_center().justify_center().text_color(rgb(theme::muted())).child("Nothing matches.")))
                                 .when(!empty, |d| {
-                                    d.child(list(scroll_list.clone(), move |ix, _, cx| this.update(cx, |this, cx| this.palette_row(ix, cx))).size_full())
+                                    d.child(list(scroll_list.clone(), move |ix, _, cx| this.update(cx, |this, cx| this.palette_row(ix, scroll_pad, row_count, cx))).size_full())
                                 })
                                 .child(crate::scrollbar("palette-scroll", scroll_list)),
                         )

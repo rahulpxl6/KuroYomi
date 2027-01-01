@@ -1246,7 +1246,7 @@ impl Migrate {
     /// The old series beside the picked candidate match.
     fn compare(&mut self, with_chapters: bool, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let spare = f32::from(crate::titlebar::viewport(window).height) / crate::zoom() - 665.;
-        let w = (spare * CARD_W / CARD_H).clamp(104., 147.);
+        let w = (spare * CARD_W / CARD_H).clamp(104., 145.);
         let h = w * CARD_H / CARD_W;
         let picked = self.picked().map(|(_, source, manga)| (source.clone(), manga.clone()));
         let (old, old_manga) = (self.old.clone(), self.from.manga.clone());
@@ -2353,7 +2353,11 @@ impl Render for Migrate {
                                 .track_scroll(&self.targets[t].shelf)
                                 .children(cards),
                         )
-                        .when(show_fade, |d| {
+                        .when({
+                            let max_x = f32::from(self.targets[t].shelf.max_offset().x) / crate::zoom();
+                            let sx = (-f32::from(self.targets[t].shelf.offset().x) / crate::zoom()).max(0.);
+                            if max_x > 0. { sx < max_x - 2. } else { show_fade }
+                        }, |d| {
                             d.child(
                                 div()
                                     .absolute()
@@ -2388,59 +2392,26 @@ impl Render for Migrate {
         let can = picked.is_some() && !self.busy;
         let prefs = self.store.read(cx).prefs();
         let with_chapters = !prefs.migrate_skip_chapters;
-        let mut choices = vec![
+        let choices = [
             ("Chapters", !prefs.migrate_skip_chapters),
             ("Categories", !prefs.migrate_skip_categories),
         ];
-        if self.downloaded > 0 {
-            choices.push(("Delete downloads", self.delete_downloads));
-        }
+        let del_on = self.delete_downloads;
+        let dl_count = self.downloaded;
         let del_armed = self.confirm_del_dl.is_some_and(|t| t.elapsed() < ui::CONFIRM_FOR);
         let cancel_armed = self.confirm_cancel_q.is_some_and(|t| t.elapsed() < ui::CONFIRM_FOR);
         let busy = self.busy;
         let choices: Vec<_> = choices
             .into_iter()
             .map(|(name, on)| {
-                let is_del = name == "Delete downloads";
-                let label = if is_del && !on && del_armed {
-                    ui::confirm_label("delete old files")
-                } else {
-                    name.to_string()
-                };
-                chip(name, label, on || (is_del && del_armed))
-                    .when(on && !(is_del && del_armed), |d| {
+                chip(name, name, on)
+                    .when(on, |d| {
                         d.child(gpui::svg().path("icons/check.svg").size(u(11.)).text_color(rgb(theme::accent_text())))
                     })
                     .when(busy, |d| d.opacity(0.45))
                     .when(!busy, |d| {
                         d.on_click(cx.listener(move |this, _, _, cx| {
                             if this.busy {
-                                return;
-                            }
-                            if is_del && !on {
-                                let armed_now = this.confirm_del_dl.is_some_and(|t| t.elapsed() < ui::CONFIRM_FOR);
-                                if !armed_now {
-                                    let stamp = std::time::Instant::now();
-                                    this.confirm_del_dl = Some(stamp);
-                                    this.confirm_del_dl_task = Some(cx.spawn(async move |this, cx| {
-                                        cx.background_executor().timer(ui::CONFIRM_FOR).await;
-                                        let _ = this.update(cx, |this, cx| {
-                                            if this.confirm_del_dl == Some(stamp) {
-                                                this.confirm_del_dl = None;
-                                                this.confirm_del_dl_task = None;
-                                                cx.notify();
-                                            }
-                                        });
-                                    }));
-                                    cx.notify();
-                                    return;
-                                }
-                                this.confirm_del_dl = None;
-                                this.confirm_del_dl_task = None;
-                            }
-                            if is_del {
-                                this.delete_downloads = !on;
-                                cx.notify();
                                 return;
                             }
                             this.store.update(cx, |s, cx| {
@@ -2454,6 +2425,71 @@ impl Render for Migrate {
                     })
             })
             .collect();
+        let delete_dl_box = (dl_count > 0).then(|| {
+            let r_dl = crate::design::resolved();
+            let lbl = if !del_on && del_armed {
+                ui::confirm_label("delete old files")
+            } else {
+                format!("Delete old downloads ({dl_count} ch)")
+            };
+            let danger_on = del_on || del_armed;
+            div()
+                .id("mig-delete-old-dl")
+                .h(u(ui::BTN_H))
+                .px(u(10.))
+                .rounded(u(r_dl.radii.btn))
+                .flex()
+                .items_center()
+                .gap(u(7.))
+                .cursor_pointer()
+                .bg(if danger_on { theme::wash_rgba(theme::danger()) } else { rgb(theme::surface()) })
+                .when(r_dl.edge_style != crate::design::EdgeStyle::SolidFill, |d| {
+                    d.border_1().border_color(if danger_on {
+                        theme::with_alpha(theme::danger(), 0xAA)
+                    } else {
+                        theme::with_alpha(theme::warning(), 0x66)
+                    })
+                })
+                .when(busy, |d| d.opacity(0.45))
+                .child(ui::checkbox(del_on, ui::ControlState::Normal))
+                .child(
+                    div()
+                        .text_size(u(12.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(if danger_on { theme::danger_text() } else { theme::warning() }))
+                        .child(lbl),
+                )
+                .when(!busy, |d| {
+                    d.on_click(cx.listener(move |this, _, _, cx| {
+                        if this.busy {
+                            return;
+                        }
+                        if !del_on {
+                            let armed_now = this.confirm_del_dl.is_some_and(|t| t.elapsed() < ui::CONFIRM_FOR);
+                            if !armed_now {
+                                let stamp = std::time::Instant::now();
+                                this.confirm_del_dl = Some(stamp);
+                                this.confirm_del_dl_task = Some(cx.spawn(async move |this, cx| {
+                                    cx.background_executor().timer(ui::CONFIRM_FOR).await;
+                                    let _ = this.update(cx, |this, cx| {
+                                        if this.confirm_del_dl == Some(stamp) {
+                                            this.confirm_del_dl = None;
+                                            this.confirm_del_dl_task = None;
+                                            cx.notify();
+                                        }
+                                    });
+                                }));
+                                cx.notify();
+                                return;
+                            }
+                            this.confirm_del_dl = None;
+                            this.confirm_del_dl_task = None;
+                        }
+                        this.delete_downloads = !del_on;
+                        cx.notify();
+                    }))
+                })
+        });
         let roomy = crate::content_width(window) / crate::zoom() - 80. >= ROOMY;
         let compare = (roomy && !self.targets.is_empty()).then(|| self.compare(with_chapters, window, cx));
         let strip = if roomy { None } else { self.strip(with_chapters, cx) };
@@ -2463,7 +2499,8 @@ impl Render for Migrate {
             .items_center()
             .gap(u(8.))
             .child(div().mr(u(4.)).text_size(u(13.)).text_color(rgb(theme::muted())).child("Include"))
-            .children(choices);
+            .children(choices)
+            .children(delete_dl_box);
         let hint = if roomy { "" } else { "Pick the matching series. Chapters are matched by number." };
         let status = div()
             .flex_1()

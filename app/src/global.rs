@@ -396,6 +396,45 @@ impl GlobalSearch {
         cx.notify();
     }
 
+    fn retry_row(&mut self, i: usize, cx: &mut Context<Self>) {
+        let Some((source, res)) = self.rows.get_mut(i) else { return };
+        let source = source.clone();
+        let query = self.query.clone();
+        if query.trim().is_empty() {
+            return;
+        }
+        let generation = self.generation;
+        *res = Results::Loading;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = if source.id == crate::local::SOURCE_ID {
+                let dir = this.read_with(cx, |this, cx| this.store.read(cx).local_dir()).ok();
+                let Some(dir) = dir else { return };
+                let q = query.to_lowercase();
+                let mangas = cx.background_executor().spawn(async move {
+                    crate::local::list_series(&dir)
+                        .into_iter()
+                        .filter(|m| m["title"].as_str().unwrap_or_default().to_lowercase().contains(&q))
+                        .collect::<Vec<_>>()
+                }).await;
+                Ok(json!({ "mangas": mangas }))
+            } else {
+                source.call(cx, "search", json!({ "page": 1, "query": query })).await
+            };
+            let _ = this.update(cx, |this, cx| {
+                if this.generation != generation || i >= this.rows.len() {
+                    return;
+                }
+                this.rows[i].1 = match result {
+                    Ok(v) => Results::Found(v["mangas"].as_array().cloned().unwrap_or_default()),
+                    Err(e) => Results::Failed(e),
+                };
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn page(&mut self, i: usize, dir: i32, cx: &mut Context<Self>) {
         let Some(handle) = self.shelves.get(i).cloned() else { return };
         if let Some(slide) = crate::library::page_shelf(handle, dir, cx) {
@@ -422,8 +461,45 @@ impl GlobalSearch {
         };
         let ct = self.content_type;
         let body: AnyElement = match &self.rows[i].1 {
-            Results::Loading => div().h(u(cover_h)).flex().items_center().text_color(rgb(theme::faint())).child("Searching…").into_any_element(),
-            Results::Failed(e) => div().text_size(u(13.)).text_color(rgb(if e == "Canceled" { theme::muted() } else { theme::danger_text() })).child(e.clone()).into_any_element(),
+            Results::Loading => div()
+                .flex()
+                .gap(u(CARD_GAP))
+                .overflow_hidden()
+                .children((0..5).map(|_| {
+                    div()
+                        .flex_none()
+                        .w(u(cover_w))
+                        .flex()
+                        .flex_col()
+                        .gap(u(6.))
+                        .child(div().w(u(cover_w)).h(u(cover_h)).rounded(u(art_rad)).bg(rgb(theme::surface())))
+                        .child(div().w(u(cover_w * 0.78)).h(u(12.)).rounded(u(3.)).bg(rgb(theme::surface())))
+                }))
+                .into_any_element(),
+            Results::Failed(e) => {
+                let err_txt = e.clone();
+                let is_cancel = err_txt == "Canceled";
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(u(10.))
+                    .child(
+                        div()
+                            .text_size(u(13.))
+                            .text_color(rgb(if is_cancel { theme::muted() } else { theme::danger_text() }))
+                            .child(err_txt),
+                    )
+                    .child(
+                        ui::action_button_compact(
+                            SharedString::from(format!("gs-retry-{}", source.id)),
+                            "Retry",
+                            ui::ButtonTone::Secondary,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| this.retry_row(i, cx))),
+                    )
+                    .into_any_element()
+            }
             Results::Found(list) if list.is_empty() => div().text_size(u(13.)).text_color(rgb(theme::faint())).child("Nothing found").into_any_element(),
             Results::Found(list) => {
                 let matching: Vec<usize> = list
@@ -523,14 +599,16 @@ impl GlobalSearch {
                                 d.child(
                                     div()
                                         .absolute()
-                                        .top(u(32.))
-                                        .left(u(8.))
-                                        .px(u(5.))
-                                        .py(u(2.))
-                                        .rounded(u(r.status_badge_radius))
+                                        .top(u(8.))
+                                        .left(u(34.))
+                                        .h(u(22.))
+                                        .px(u(6.))
+                                        .rounded(u(r.status_badge_radius.min(4.)))
                                         .bg(theme::with_alpha(theme::accent(), 0xE6))
+                                        .flex()
+                                        .items_center()
                                         .font_family(crate::fonts::mono())
-                                        .text_size(u(9.))
+                                        .text_size(u(9.5))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(rgb(theme::on(theme::accent())))
                                         .child("MERGED"),
@@ -614,7 +692,7 @@ impl GlobalSearch {
                             .track_scroll(&self.shelves[i])
                             .on_scroll(cx.listener(move |this, _, window, cx| {
                                 let Some(handle) = this.shelves.get(i) else { return };
-                                let vp_w = f32::from(window.viewport_size().width) / crate::zoom();
+                                let vp_w = (crate::content_width(window) / crate::zoom() - PAD * 2.).max(200.);
                                 let sx = (-f32::from(handle.offset().x) / crate::zoom()).max(0.);
                                 let max_x = f32::from(handle.max_offset().x) / crate::zoom();
                                 let edges = (sx > 2., max_x > 2. && sx < max_x - 2.);
@@ -735,7 +813,7 @@ impl Render for GlobalSearch {
         }
         let vp = window.viewport_size();
         let view_h = f32::from(vp.height) / crate::zoom();
-        let view_w = f32::from(vp.width) / crate::zoom();
+        let view_w = (crate::content_width(window) / crate::zoom()).max(280.);
         let scroll_y = (-f32::from(self.scroll.offset().y) / crate::zoom()).max(0.);
         let cover_w = ui::series_card_cover_w(CARD, &r_design);
         let cover_h = cover_w * CARD_H / CARD_W;
@@ -748,12 +826,11 @@ impl Render for GlobalSearch {
                 crate::design::Variant::D => 94. + (18. * ps).round(),
                 crate::design::Variant::Current => 90. + (8. * ps).round(),
             };
-        let header_wrap_pad = if view_w < 1020. { 48. } else { 0. };
-        let header_offset = 112.
+        let header_wrap_pad = if view_w < 920. { 40. } else { 0. };
+        let header_offset = 148.
             + header_wrap_pad
             + if streaming { 34. } else { 0. }
-            + if !self.recent.is_empty() && !self.query.is_empty() { 42. } else { 0. }
-            + if !self.query.is_empty() { 40. } else { 0. };
+            + if !self.recent.is_empty() && !self.query.is_empty() { 42. } else { 0. };
         let mut cursor = header_offset;
         let mut row_ranges: Vec<(f32, f32)> = Vec::with_capacity(order.len());
         for &i in &order {
@@ -1020,25 +1097,29 @@ impl Render for GlobalSearch {
                 "Global search",
                 None,
                 Some(SharedString::from(note)).filter(|s| !s.is_empty()),
-                vec![
-                    scope_chips.into_any_element(),
-                    crate::catalog::chip("gs-has-results", "Has results", self.has_results)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.has_results = !this.has_results;
-                            this.scroll.set_offset(Default::default());
-                            this.v_band.set((0, 0));
-                            for s in &this.shelves {
-                                s.set_offset(Default::default());
-                            }
-                            for b in &this.h_bands {
-                                b.set((0, 0));
-                            }
-                            cx.notify();
-                        }))
-                        .into_any_element(),
-                    div().w(u(320.)).max_w_full().child(self.input.clone()).into_any_element(),
-                ],
+                vec![div().w(u(320.)).max_w_full().child(self.input.clone()).into_any_element()],
             ))
+            .child(
+                div()
+                    .pt(u(10.))
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(u(8.))
+                    .child(scope_chips)
+                    .child(crate::catalog::chip("gs-has-results", "Has results", self.has_results).on_click(cx.listener(|this, _, _, cx| {
+                        this.has_results = !this.has_results;
+                        this.scroll.set_offset(Default::default());
+                        this.v_band.set((0, 0));
+                        for s in &this.shelves {
+                            s.set_offset(Default::default());
+                        }
+                        for b in &this.h_bands {
+                            b.set((0, 0));
+                        }
+                        cx.notify();
+                    }))),
+            )
             .when(streaming, |d| {
                 let pct = if self.rows.is_empty() { 0. } else { (done as f32 / self.rows.len() as f32).clamp(0., 1.) };
                 d.child(

@@ -499,7 +499,7 @@ impl SourcesView {
             let reg = self.registry.read(cx);
             let st = self.store.read(cx);
             let h = if is_local {
-                crate::registry::SourceHealth::Ok { ms: 0 }
+                crate::registry::SourceHealth::Unknown
             } else {
                 reg.source_health(&s.id, &s.pkg)
             };
@@ -572,7 +572,7 @@ impl SourcesView {
                                     .tooltip(move |_, cx| cx.new(|_| crate::Tip(src_name_tip.clone())).into())
                                     .child(s.name.clone()),
                             )
-                            .when(trusted && !is_local, |d| d.child(ui::status_pill("Trusted", ui::StatusTone::Ok)))
+                            .when(!trusted && !is_local, |d| d.child(ui::status_pill("Untrusted", ui::StatusTone::Warn)))
                     })
                     .child(
                         div()
@@ -588,60 +588,67 @@ impl SourcesView {
                             .when(nsfw_flag == 1, |d| d.child(ui::status_pill("Mixed", ui::StatusTone::Warn))),
                     ),
             )
-            .when(supports_latest, |d| {
-                d.child(
-                    ui::action_button_compact(SharedString::from(format!("{key}-latest")), "Latest", ui::ButtonTone::Secondary)
-                        .on_click(cx.listener(move |_, _, _, cx| {
-                            cx.stop_propagation();
-                            cx.emit(SelectSource { id: id_latest.clone(), latest: true });
-                        })),
-                )
-            })
-            .when(!is_local, |d| {
-                d.child(
-                    if testing {
-                        ui::action_button_compact(SharedString::from(format!("{key}-test")), "Testing…", ui::ButtonTone::Secondary)
-                            .opacity(0.6)
-                            .on_click(|_, _, cx| cx.stop_propagation())
-                    } else {
-                        ui::action_button_compact(SharedString::from(format!("{key}-test")), "Test", ui::ButtonTone::Secondary)
-                            .tooltip(|_, cx| cx.new(|_| crate::Tip("Test source filters, popular, latest, and pages".into())).into())
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.registry.update(cx, |r, cx| r.test_source(id_test.clone(), cx));
-                            }))
-                    },
-                )
-            })
-            .when(!is_local, |d| {
-                d.child(
-                    ui::action_button_compact(SharedString::from(format!("{key}-settings")), "Settings", ui::ButtonTone::Secondary)
-                        .on_click(cx.listener(move |_, _, _, cx| {
-                            cx.stop_propagation();
-                            cx.emit(OpenSourceSettings(id_settings.clone()));
-                        })),
-                )
-            })
-            .when(!is_local, |d| {
-                d.child(
-                    div()
-                        .id(SharedString::from(format!("{key}-pin")))
-                        .size(u(ui::BTN_H))
-                        .rounded(u(ui::button_radius(&r_row, ui::BTN_H)))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .hover(|st| st.bg(rgb(theme::hover())))
-                        .child(gpui::svg().path("icons/pin.svg").size(u(14.)).text_color(rgb(if is_pinned { theme::accent_text() } else { theme::faint() })))
-                        .tooltip(move |_, cx| cx.new(|_| crate::Tip(if is_pinned { "Unpin source" } else { "Pin source" }.into())).into())
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.store.update(cx, |st, cx| st.edit_prefs(cx, |p| p.toggle_pin(&pkg)));
-                            cx.notify();
-                        })),
-                )
-            })
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(u(4.))
+                    .when(supports_latest, |d| {
+                        d.child(
+                            ui::action_button_compact(SharedString::from(format!("{key}-latest")), "Latest", ui::ButtonTone::Secondary)
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    cx.stop_propagation();
+                                    cx.emit(SelectSource { id: id_latest.clone(), latest: true });
+                                })),
+                        )
+                    })
+                    .when(!is_local, |d| {
+                        d.child(
+                            if testing {
+                                ui::action_button_compact(SharedString::from(format!("{key}-test")), "Testing…", ui::ButtonTone::Secondary)
+                                    .opacity(0.6)
+                                    .on_click(|_, _, cx| cx.stop_propagation())
+                            } else {
+                                ui::action_button_compact(SharedString::from(format!("{key}-test")), "Test", ui::ButtonTone::Secondary)
+                                    .tooltip(|_, cx| cx.new(|_| crate::Tip("Test source filters, popular, latest, and pages".into())).into())
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.registry.update(cx, |r, cx| r.test_source(id_test.clone(), cx));
+                                    }))
+                            },
+                        )
+                    })
+                    .when(!is_local, |d| {
+                        d.child(
+                            ui::action_button_compact(SharedString::from(format!("{key}-settings")), "Settings", ui::ButtonTone::Secondary)
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    cx.stop_propagation();
+                                    cx.emit(OpenSourceSettings(id_settings.clone()));
+                                })),
+                        )
+                    })
+                    .when(!is_local, |d| {
+                        d.child(
+                            div()
+                                .id(SharedString::from(format!("{key}-pin")))
+                                .size(u(ui::BTN_H))
+                                .rounded(u(ui::button_radius(&r_row, ui::BTN_H)))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .hover(|st| st.bg(rgb(theme::hover())))
+                                .child(gpui::svg().path("icons/pin.svg").size(u(14.)).text_color(rgb(if is_pinned { theme::accent_text() } else { theme::faint() })))
+                                .tooltip(move |_, cx| cx.new(|_| crate::Tip(if is_pinned { "Unpin source" } else { "Pin source" }.into())).into())
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.store.update(cx, |st, cx| st.edit_prefs(cx, |p| p.toggle_pin(&pkg)));
+                                    cx.notify();
+                                })),
+                        )
+                    }),
+            )
             .on_click(cx.listener(move |_, _, _, cx| {
                 cx.emit(SelectSource { id: id.clone(), latest: false });
             }))
@@ -1687,7 +1694,7 @@ impl Render for SourcesView {
         }
         let content_w = crate::content_width(window) / z;
         let inner_w = (content_w - 80.).max(300.);
-        let src_cols = (((inner_w + 8.) / 530.).floor() as usize).max(1);
+        let src_cols = (((inner_w + 8.) / 470.).floor() as usize).max(1);
         let mig_cols = (((inner_w + 8.) / 340.).floor() as usize).max(1);
         if self.migrate_mode {
             return div().relative().size_full().child(self.render_migrate(mig_cols, cx));

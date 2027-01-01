@@ -1752,26 +1752,22 @@ fn pill() -> gpui::Div {
         .text_color(rgb(0xF5F2EC))
 }
 
-/// Overlay badge for Browse and Global Search cards already in the user's library.
+/// Compact `22×22` `#09090B` check badge for Browse, Feed, and Global Search cards already in the library (`V2-E Tab 9 Var A`).
 pub fn in_library_badge() -> AnyElement {
-    let rad = crate::design::resolved().status_badge_radius;
+    let rad = crate::design::resolved().status_badge_radius.min(4.);
     div()
         .absolute()
         .top(u(8.))
         .left(u(8.))
-        .h(u(22.))
-        .px(u(8.))
+        .size(u(22.))
         .rounded(u(rad))
-        .bg(rgb(theme::accent()))
+        .bg(rgb(0x09090B))
+        .border_1()
+        .border_color(theme::with_alpha(0xFFFFFF, 0x24))
         .flex()
         .items_center()
-        .gap(u(4.))
-        .font_family(crate::fonts::mono())
-        .text_size(u(10.))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(rgb(theme::on(theme::accent())))
-        .child(crate::check(10., theme::on(theme::accent())))
-        .child("IN LIBRARY")
+        .justify_center()
+        .child(crate::check(12., 0xF5F2EC))
         .into_any_element()
 }
 
