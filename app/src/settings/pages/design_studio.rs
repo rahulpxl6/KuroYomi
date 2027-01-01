@@ -2635,19 +2635,6 @@ impl Settings {
                     .child(div().flex_1().min_w(u(120.)).max_w_full().child(self.design_search.clone()))
                     .when(!q.is_empty(), |d| {
                         d.child(ui::status_pill("Searching all styles", ui::StatusTone::Info))
-                            .child(
-                                ui::action_button_compact("ds-search-clear", "Clear", ButtonTone::Secondary)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.design_search_query.clear();
-                                        this.design_search.update(cx, |i, cx| i.clear(cx));
-                                        if !this.design_import_open && this.design_note_is_import {
-                                            this.design_note.clear();
-                                            this.design_note_tone = DesignNoteTone::Info;
-                                            this.design_note_is_import = false;
-                                        }
-                                        cx.notify();
-                                    })),
-                            )
                     }),
             )
             .child(preview_switcher)

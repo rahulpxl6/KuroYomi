@@ -1239,11 +1239,16 @@ impl Render for Saved {
                                                 cx.notify();
                                             })),
                                     )
-                                    .child(ui::action_button("saved-open", "Open folder", ui::ButtonTone::Secondary).on_click(|_, _, _| {
-                                        if let Some(d) = crate::downloads::dir() {
+                                    .child(ui::action_button("saved-open", "Open folder", ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
+                                        let dir = if this.filter == OfflineFilter::Local {
+                                            Some(this.store.read(cx).local_dir())
+                                        } else {
+                                            crate::downloads::dir()
+                                        };
+                                        if let Some(d) = dir {
                                             crate::open_folder(&d);
                                         }
-                                    }))
+                                    })))
                             })
                             .children((select_mode && sel_count > 0).then(|| {
                                 ui::confirm_button("saved-del-sel", format!("Delete ({sel_count})"), ui::confirm_label("delete"), confirming_sel).on_click(cx.listener(|this, _, _, cx| {
@@ -1362,11 +1367,16 @@ impl Render for Saved {
                         window.dispatch_action(Box::new(crate::ShowBrowse), cx);
                     })
                 };
-                let folder_btn = ui::action_button("saved-empty-folder", "Open folder", ui::ButtonTone::Secondary).on_click(|_, _, _| {
-                    if let Some(d) = crate::downloads::dir() {
+                let folder_btn = ui::action_button("saved-empty-folder", "Open folder", ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
+                    let dir = if this.filter == OfflineFilter::Local {
+                        Some(this.store.read(cx).local_dir())
+                    } else {
+                        crate::downloads::dir()
+                    };
+                    if let Some(d) = dir {
                         crate::open_folder(&d);
                     }
-                });
+                }));
                 let actions = div()
                     .flex()
                     .flex_wrap()

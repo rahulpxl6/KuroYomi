@@ -596,6 +596,7 @@ impl Library {
                 "Ongoing" => "status:ongoing".to_string(),
                 "Hiatus" => "status:hiatus".to_string(),
                 "Canceled" => "status:canceled".to_string(),
+                "Licensed" => "status:licensed".to_string(),
                 _ => "status:unknown".to_string(),
             },
         };
@@ -690,10 +691,17 @@ impl Library {
                         let frac = if total == 0 { 0. } else { (done as f32 / total as f32).min(1.) };
                         crate::ui::progress_bar(frac, theme::accent())
                     });
-                    let (shown_series, shown_unread) = self
-                        .day_stats
-                        .values()
-                        .fold((0usize, 0usize), |(acc_s, acc_u), &(sn, _, un)| (acc_s + sn, acc_u + un));
+                    let (shown_series, shown_unread) = {
+                        let mut seen = std::collections::HashSet::new();
+                        let mut unread_sum = 0usize;
+                        for &di in self.filtered_drop_chapters.keys() {
+                            seen.insert(self.drops[di].series);
+                        }
+                        for &(_, _, un) in self.day_stats.values() {
+                            unread_sum += un;
+                        }
+                        (seen.len(), unread_sum)
+                    };
                     let live_count_txt = format!(
                         "{} new • {} series",
                         crate::stats::fmt_num(shown_unread as u64),
@@ -837,7 +845,7 @@ impl Library {
                                 if paused {
                                     "Paused".into()
                                 } else if count > 0 {
-                                    format!("{count} new today").into()
+                                    format!("{} new today", crate::stats::fmt_num(count as u64)).into()
                                 } else {
                                     "No new today".into()
                                 },
@@ -2212,7 +2220,16 @@ impl Library {
                 let eff_lines = match self.cards.title_lines { 1 => 1u8, 3 => 3u8, _ => 2u8 };
                 let eff_aspect = match self.cards.aspect.as_str() { "3:4" => "3:4", "1:1" => "1:1", _ => "2:3" };
                 let eff_gap = match self.cards.gap.as_str() { "tight" => "tight", "airy" => "airy", _ => "normal" };
-                let eff_style = match self.cards.card_style.as_str() { "flat" => "flat", "scrim" => "scrim", _ => "framed" };
+                let eff_style = match self.cards.card_style.as_str() {
+                    "flat" => "flat",
+                    "scrim" => "scrim",
+                    "framed" => "framed",
+                    _ => {
+                        let r_cs = crate::design::resolved();
+                        let (framed, _, scrim) = cards::effective_card_style(&self.cards, &r_cs);
+                        if scrim { "scrim" } else if framed { "framed" } else { "flat" }
+                    }
+                };
                 div()
                     .flex()
                     .flex_col()
@@ -2298,7 +2315,7 @@ impl Library {
                                     .hover(|s| s.bg(rgb(theme::hover())))
                                     .text_size(u(13.))
                                     .text_color(rgb(theme::text()))
-                                    .child("-")
+                                    .child("−")
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         if this.display == Display::List { return; }
                                         let next = if col_now == 0 {
@@ -2429,7 +2446,7 @@ impl Library {
                                     seg_item(SharedString::from(format!("cstyle-{k}")), lbl, eff_style == k)
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             if this.display == Display::List { return; }
-                                            this.cards.card_style = if k == "framed" { String::new() } else { k.into() };
+                                            this.cards.card_style = k.into();
                                             this.save_view(cx);
                                         }))
                                         .into_any_element()
@@ -3139,6 +3156,8 @@ impl Render for Library {
         let view_key = ViewKey {
             category: self.category,
             dynamic_cat: self.dynamic_cat,
+            group: self.group,
+            group_key: self.group_key.clone(),
             filter: self.filter,
             filter_or: self.filter_or,
             tracker_statuses: self.tracker_statuses.clone(),
@@ -3750,7 +3769,7 @@ impl Render for Library {
                 let lbl = if matched == 1 {
                     "1 series matches".to_string()
                 } else {
-                    format!("{matched} series match")
+                    format!("{} series match", crate::stats::fmt_num(matched as u64))
                 };
                 (lbl, if matched > 0 { theme::accent_text() } else { theme::muted() })
             };
@@ -3772,6 +3791,8 @@ impl Render for Library {
                     this.smart_open = false;
                     this.smart_edit_id = None;
                     this.smart_err.clear();
+                    this.smart_name.update(cx, |i, cx| i.clear(cx));
+                    this.smart_query.update(cx, |i, cx| i.clear(cx));
                     cx.notify();
                 }))
                 .child(
@@ -3784,6 +3805,8 @@ impl Render for Library {
                                 this.smart_open = false;
                                 this.smart_edit_id = None;
                                 this.smart_err.clear();
+                                this.smart_name.update(cx, |i, cx| i.clear(cx));
+                                this.smart_query.update(cx, |i, cx| i.clear(cx));
                                 cx.notify();
                             }),
                         ))

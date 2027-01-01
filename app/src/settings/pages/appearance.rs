@@ -1403,6 +1403,41 @@ impl Settings {
             glow_rows.push(glow_intensity_row);
         }
 
+        let zoom_pct = (crate::zoom() * 100.).round().clamp(70., 200.);
+        let store_zm = self.store.clone();
+        let ui_zoom_row = row(
+            "UI zoom",
+            "Scale interface text, spacing, and icons globally (same as Ctrl + / Ctrl −).",
+            div()
+                .flex()
+                .items_center()
+                .gap(u(10.))
+                .child(ui::range_slider(
+                    "app-ui-zoom-slider",
+                    zoom_pct,
+                    70.,
+                    200.,
+                    10.,
+                    180.,
+                    move |next, _, cx| {
+                        let z = ((next / 10.).round() / 10.).clamp(0.7, 2.0);
+                        if (crate::zoom() - z).abs() > 0.001 {
+                            crate::app::set_zoom(z);
+                            store_zm.update(cx, |s, cx| s.set_zoom(z, cx));
+                            cx.refresh_windows();
+                        }
+                    },
+                ))
+                .child(
+                    div()
+                        .w(u(42.))
+                        .font_family(fonts::mono())
+                        .text_size(u(12.))
+                        .text_color(rgb(theme::body()))
+                        .child(format!("{}%", zoom_pct.round() as u32)),
+                ),
+        );
+
         vec![
             section("Theme & colors", "", many(vec![
                 self.tracked_row(schema::ids::APP_THEME, theme_picker),
@@ -1410,7 +1445,10 @@ impl Settings {
                 self.tracked_row(schema::ids::APP_ACCENT, accent_picker),
                 self.tracked_row(schema::ids::APP_CUSTOM_THEME, custom_editor),
             ])),
-            section("Layout & styling", "Customize presets, surfaces, and live UI styles without restarting.", one(self.tracked_row(schema::ids::APP_DESIGN_STUDIO, design_card))),
+            section("Layout & styling", "Customize presets, surfaces, and live UI styles without restarting.", many(vec![
+                self.tracked_row(schema::ids::APP_DESIGN_STUDIO, design_card),
+                ui_zoom_row,
+            ])),
             section("Card glow", "Ambient 125° inner wash on Continue Reading and card grids (mirrored in Library Display Menu).", many(glow_rows)),
             section("KuroYomi Logo Studio", "Mix 12 HD icon designs with 24 Japanese kanji marks — updates sidebar, About, App Lock, and taskbar live.", many(vec![
                 icon_cards,

@@ -358,7 +358,6 @@ pub(crate) fn classify_note_tone(text: &str) -> NoteTone {
         return NoteTone::Error;
     }
     let is_warn = [
-        "click again",
         "confirm ",
         "warning",
         "unsaved",
@@ -636,7 +635,7 @@ mod tests {
         assert_eq!(classify_note_tone("Couldn\u{2019}t download Inter"), NoteTone::Error);
         assert_eq!(classify_note_tone("Custom DoH requires https://"), NoteTone::Error);
         assert_eq!(classify_note_tone("Enter a valid chapter number"), NoteTone::Error);
-        assert_eq!(classify_note_tone("Click again to confirm reset"), NoteTone::Warn);
+        assert_eq!(classify_note_tone("Confirm reset?"), NoteTone::Warn);
         assert_eq!(classify_note_tone("Plain HTTP repos are insecure"), NoteTone::Warn);
         assert_eq!(classify_note_tone("2 unsent offline updates"), NoteTone::Warn);
         assert_eq!(classify_note_tone("Saved changes to disk."), NoteTone::Info);

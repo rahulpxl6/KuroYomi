@@ -96,7 +96,7 @@ fn bar(subtitle: Option<&str>, stealth: bool, window: &Window) -> Stateful<Div> 
             .flex_none()
             .font_family(fonts::cjk())
             .font_weight(FontWeight::BOLD)
-            .text_size(px(12.))
+            .text_size(crate::u(12.))
             .text_color(rgb(theme::accent_text()))
             .child("玄")
     };
@@ -105,17 +105,17 @@ fn bar(subtitle: Option<&str>, stealth: bool, window: &Window) -> Stateful<Div> 
         .flex_1()
         .min_w_0()
         .h_full()
-        .px(px(10.))
+        .px(crate::u(10.))
         .flex()
         .items_center()
-        .gap(px(7.))
+        .gap(crate::u(7.))
         .window_control_area(WindowControlArea::Drag)
         .font_family(fonts::sans())
         .map(|mut d| {
             d.text_style().font_fallbacks = Some(fonts::fallbacks());
             d
         })
-        .text_size(px(11.5))
+        .text_size(crate::u(11.5))
         .text_color(rgb(theme::muted()));
     let mut centered_overlay: Option<Div> = None;
     if stealth {
@@ -148,10 +148,10 @@ fn bar(subtitle: Option<&str>, stealth: bool, window: &Window) -> Stateful<Div> 
                 if let Some(sub) = crumb {
                     centered_overlay = Some(
                         div()
-                            .max_w(px(420.))
+                            .max_w(crate::u(420.))
                             .truncate()
                             .font_family(fonts::sans())
-                            .text_size(px(11.5))
+                            .text_size(crate::u(11.5))
                             .text_color(rgb(theme::muted()))
                             .child(sub.to_string()),
                     );
@@ -164,11 +164,11 @@ fn bar(subtitle: Option<&str>, stealth: bool, window: &Window) -> Stateful<Div> 
                 }
                 centered_overlay = Some(
                     div()
-                        .max_w(px(260.))
+                        .max_w(crate::u(260.))
                         .truncate()
                         .font_family(fonts::sans())
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_size(px(11.5))
+                        .text_size(crate::u(11.5))
                         .text_color(rgb(theme::text()))
                         .child(app_label),
                 );
@@ -207,6 +207,16 @@ fn bar(subtitle: Option<&str>, stealth: bool, window: &Window) -> Stateful<Div> 
                     .items_center()
                     .justify_center()
                     .window_control_area(WindowControlArea::Drag)
+                    .when(linux, |d| {
+                        d.on_mouse_down(MouseButton::Left, |e, window, _| {
+                            if e.click_count == 2 {
+                                window.zoom_window();
+                            } else {
+                                window.start_window_move();
+                            }
+                        })
+                        .on_mouse_down(MouseButton::Right, |e, window, _| window.show_window_menu(e.position))
+                    })
                     .child(center),
             )
         })

@@ -2336,7 +2336,6 @@ impl Render for Migrate {
                         .h(u(h))
                     };
                     let (back, on) = (arrow(-1), arrow(1));
-                    let show_fade = cards.len() >= 4;
                     div()
                         .relative()
                         .flex()
@@ -2356,7 +2355,7 @@ impl Render for Migrate {
                         .when({
                             let max_x = f32::from(self.targets[t].shelf.max_offset().x) / crate::zoom();
                             let sx = (-f32::from(self.targets[t].shelf.offset().x) / crate::zoom()).max(0.);
-                            if max_x > 0. { sx < max_x - 2. } else { show_fade }
+                            max_x > 0. && sx < max_x - 2.
                         }, |d| {
                             d.child(
                                 div()

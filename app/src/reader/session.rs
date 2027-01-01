@@ -371,7 +371,7 @@ impl Reader {
         self.release_previews(None, cx);
         self.chapter = index;
         self.duplicates = skipped_releases(&self.chapters, index, self.store.read(cx).prefs().reader_skip_duplicates);
-        {
+        if self.source.id != crate::local::SOURCE_ID {
             let (dl_source, dl_title) = (self.source.clone(), self.manga["title"].as_str().unwrap_or_default().to_string());
             cx.spawn(async move |this, cx| {
                 let (dl, budget) = cx

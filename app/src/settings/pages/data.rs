@@ -197,7 +197,7 @@ impl Settings {
                     this.clear_confirms();
                     this.confirm_bucket = Some(storage::StorageBucket::Downloads);
                     this.arm_confirm_timer(cx);
-                    this.disk_note = "Click again to delete all downloaded series folders inside your downloads directory.".into();
+                    this.disk_note = "Confirm clear downloads? Deletes all downloaded series folders inside your downloads directory.".into();
                     return cx.notify();
                 }
                 this.confirm_bucket = None;
@@ -233,7 +233,7 @@ impl Settings {
                 if cache_clearing {
                     "Clearing…"
                 } else if cache_armed {
-                    "Confirm?"
+                    "Confirm clear?"
                 } else {
                     "Clear index"
                 },
@@ -249,7 +249,7 @@ impl Settings {
                     this.clear_confirms();
                     this.confirm_bucket = Some(storage::StorageBucket::CacheDb);
                     this.arm_confirm_timer(cx);
-                    this.disk_note = "Click again to clear cached repo indexes and AniList recommendations from cache.db.".into();
+                    this.disk_note = "Confirm clear index? Clears cached repo indexes and AniList recommendations from cache.db.".into();
                     return cx.notify();
                 }
                 this.confirm_bucket = None;
@@ -284,7 +284,7 @@ impl Settings {
                 if clearing_cookies {
                     "Clearing…"
                 } else if wv_armed {
-                    "Confirm?"
+                    "Confirm clear?"
                 } else {
                     "Clear"
                 },
@@ -300,7 +300,7 @@ impl Settings {
                     this.clear_confirms();
                     this.confirm_bucket = Some(storage::StorageBucket::WebView);
                     this.arm_confirm_timer(cx);
-                    this.disk_note = "Click again to clear WebView2 browsing data and host cookies.".into();
+                    this.disk_note = "Confirm clear WebView2 data? Removes browsing data and host cookies.".into();
                     return cx.notify();
                 }
                 this.confirm_bucket = None;
@@ -322,7 +322,7 @@ impl Settings {
                 if aot_clearing {
                     "Clearing…"
                 } else if aot_armed {
-                    "Confirm?"
+                    "Confirm clear?"
                 } else {
                     "Clear"
                 },
@@ -338,7 +338,7 @@ impl Settings {
                     this.clear_confirms();
                     this.confirm_bucket = Some(storage::StorageBucket::HostAot);
                     this.arm_confirm_timer(cx);
-                    this.disk_note = "Click again to remove startup cache files (rebuilt automatically next launch).".into();
+                    this.disk_note = "Confirm clear startup cache? Rebuilt automatically next launch.".into();
                     return cx.notify();
                 }
                 this.confirm_bucket = None;
@@ -717,7 +717,7 @@ impl Settings {
                                 this.clear_confirms();
                                 this.confirm_maint = Some("wd-restore");
                                 this.arm_confirm_timer(cx);
-                                this.webdav_note = "Click again to replace your library from WebDAV (a local safety backup will be saved first).".into();
+                                this.webdav_note = "Confirm restore from WebDAV? A local safety backup will be saved first.".into();
                                 return cx.notify();
                             }
                             this.confirm_maint = None;
@@ -882,7 +882,7 @@ impl Settings {
                                 this.clear_confirms();
                                 this.confirm_maint = Some("gd-restore");
                                 this.arm_confirm_timer(cx);
-                                this.gdrive_note = "Click again to replace your library from Google Drive (a local safety backup will be saved first).".into();
+                                this.gdrive_note = "Confirm restore from Google Drive? A local safety backup will be saved first.".into();
                                 return cx.notify();
                             }
                             this.confirm_maint = None;
@@ -1061,7 +1061,7 @@ impl Settings {
                         .child(
                             ui::action_button_compact(
                                 SharedString::from(format!("json-clear-one-{key}")),
-                                if armed { "Confirm?" } else { "Reset to default" },
+                                if armed { "Confirm reset?" } else { "Reset to default" },
                                 if armed { ButtonTone::DangerSolid } else { ButtonTone::Danger },
                             )
                             .on_click(cx.listener(move |this, _, _, cx| {

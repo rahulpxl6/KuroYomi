@@ -530,6 +530,8 @@ impl UpdateErrors {
 pub(super) struct ViewKey {
     pub(super) category: Option<i64>,
     pub(super) dynamic_cat: Option<i64>,
+    pub(super) group: Group,
+    pub(super) group_key: String,
     pub(super) filter: Filters,
     pub(super) filter_or: bool,
     pub(super) tracker_statuses: Vec<i64>,

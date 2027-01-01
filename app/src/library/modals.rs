@@ -443,7 +443,7 @@ impl Library {
                                                     .child(crate::ui::status_pill("Best", crate::ui::StatusTone::Accent)),
                                             )
                                         })
-                                        .when(!is_installed, |d| d.child(crate::ui::status_pill("Uninstalled", crate::ui::StatusTone::Neutral))),
+                                        .when(!is_installed, |d| d.child(crate::ui::status_pill("Uninstalled", crate::ui::StatusTone::Warn))),
                                 )
                                 .child(div().text_size(u(12.)).text_color(rgb(theme::muted())).truncate().child(entry_title))
                                 .child(div().font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(theme::faint())).truncate().child(stats_line)),

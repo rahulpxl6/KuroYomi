@@ -628,7 +628,7 @@ impl MangaView {
                         cx.stop_propagation();
                         cx.notify();
                     }
-                    "enter" => {
+                    "enter" | "space" => {
                         let Some(idx) = this.row_menu_idx.filter(|&x| x < len) else { return };
                         cx.stop_propagation();
                         match cmds_kb[idx] {
@@ -944,10 +944,11 @@ impl MangaView {
                     crate::ui::RowRail::None
                 };
                 let card_row = r_design.row_card_style;
+                let row_grp: SharedString = SharedString::from(format!("ch-row-{i}"));
                 let row_el = div()
                     .id(("chapter", i))
                     .relative()
-                    .group("chapter-row")
+                    .group(row_grp.clone())
                     .when(open, |d| d.bg(rgb(theme::surface())))
                     .when(picked, |d| d.bg(rgb(selection)))
                     .when(card_row, |d| {
@@ -976,7 +977,11 @@ impl MangaView {
                             .when(self.expanded, |d| d.max_w(u(1040.)).mx_auto())
                             .child(
                         if card_row {
-                            crate::ui::apply_surface_rim(row_el, &r_design, r_design.radii.card)
+                            crate::ui::apply_row_rail(
+                                crate::ui::apply_surface_rim(row_el, &r_design, r_design.radii.card),
+                                rail,
+                                &r_design,
+                            )
                         } else {
                             crate::ui::apply_row_rail(row_el, rail, &r_design)
                         }
@@ -1041,7 +1046,7 @@ impl MangaView {
                                         .bg(fade_bg)
                                         .invisible()
                                         .when(open, |q| q.visible())
-                                        .group_hover("chapter-row", |s| s.visible())
+                                        .group_hover(row_grp, |s| s.visible())
                                         .child(
                                             div()
                                                 .flex()
@@ -1572,7 +1577,7 @@ impl MangaView {
                             .font_weight(FontWeight::MEDIUM)
                             .text_size(u(13.))
                             .text_color(rgb(theme::muted()))
-                            .child(self.chapters.len().to_string()),
+                            .child(crate::stats::fmt_num(self.chapters.len() as u64)),
                     ),
             )
             .child(
@@ -1819,6 +1824,9 @@ pub(super) fn scan_downloaded_chapters(
     let mut cache: std::collections::HashMap<String, (std::collections::HashSet<String>, usize)> =
         std::collections::HashMap::new();
     let mut out = std::collections::HashSet::new();
+    if base.id == crate::local::SOURCE_ID {
+        return out;
+    }
     cache.insert(
         base.id.clone(),
         (crate::downloads::downloaded(base, title), crate::downloads::chapter_budget_for(base, title)),

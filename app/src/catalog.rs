@@ -1898,7 +1898,7 @@ impl Catalog {
         let lang_display = format_langs(&e.langs);
         let first_lang_filter = (e.langs.len() == 1 && e.langs[0] != "all").then(|| e.langs[0].clone());
         let label_tail = match repo_tag(self.store.read(cx).repos(), &e.repo_url, &e.key) {
-            Some(t) => format!("v{} {t}", e.version),
+            Some(t) => format!("v{} · {t}", e.version),
             None => format!("v{}", e.version),
         };
         let label = if lang_display.is_empty() {
@@ -1915,7 +1915,7 @@ impl Catalog {
             theme::rim_strong()
         };
 
-        if variant == Variant::B {
+        if matches!(variant, Variant::B | Variant::D) {
             return crate::ui::extension_row_shell(false, &r)
                 .w(u(self.card_w))
                 .max_w_full()
@@ -2059,7 +2059,7 @@ impl Catalog {
                                     .tooltip(move |_, cx| cx.new(|_| crate::Tip(name_tip.clone())).into())
                                     .child(e.name.clone()),
                             )
-                            .when(variant != Variant::C && variant != Variant::Current && (!trusted || e.nsfw || e.mixed), |d| {
+                            .when(!trusted || (variant != Variant::C && variant != Variant::Current && (e.nsfw || e.mixed)), |d| {
                                 d.child(
                                     div()
                                         .flex_none()
@@ -2067,8 +2067,8 @@ impl Catalog {
                                         .items_center()
                                         .gap(u(4.))
                                         .when(!trusted, |d| d.child(crate::ui::status_pill("Untrusted", crate::ui::StatusTone::Warn)))
-                                        .when(e.nsfw, |d| d.child(crate::ui::status_pill("18+", crate::ui::StatusTone::Danger)))
-                                        .when(!e.nsfw && e.mixed, |d| d.child(crate::ui::status_pill("Mixed", crate::ui::StatusTone::Warn))),
+                                        .when(variant != Variant::C && variant != Variant::Current && e.nsfw, |d| d.child(crate::ui::status_pill("18+", crate::ui::StatusTone::Danger)))
+                                        .when(variant != Variant::C && variant != Variant::Current && !e.nsfw && e.mixed, |d| d.child(crate::ui::status_pill("Mixed", crate::ui::StatusTone::Warn))),
                                 )
                             }),
                     )

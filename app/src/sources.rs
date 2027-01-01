@@ -1550,7 +1550,8 @@ impl SourcesView {
                                     } else {
                                         match icon {
                                             Some(image) => d.child(img(image).size_full().object_fit(gpui::ObjectFit::Cover)),
-                                            None => d.text_size(u(14.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(if missing { theme::accent_text() } else { theme::muted() })).child(if missing { "!".into() } else { initial }),
+                                            None if missing => d.child(gpui::svg().path("icons/warning.svg").size(u(16.)).text_color(rgb(theme::warning()))),
+                                            None => d.text_size(u(14.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(theme::muted())).child(initial),
                                         }
                                     }
                                 }),

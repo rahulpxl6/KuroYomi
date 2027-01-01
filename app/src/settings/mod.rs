@@ -1216,7 +1216,7 @@ impl Settings {
             cx.background_executor().timer(ui::CONFIRM_FOR).await;
             let _ = this.update(cx, |this, cx| {
                 this.clear_confirms();
-                let is_armed_note = |s: &str| s.starts_with("Confirm ") || s.starts_with("Click again");
+                let is_armed_note = |s: &str| s.starts_with("Confirm ");
                 if is_armed_note(&this.pin_note) {
                     this.pin_note.clear();
                 }

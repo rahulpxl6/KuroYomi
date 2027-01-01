@@ -389,7 +389,7 @@ impl Settings {
                         .child(
                             ui::action_button_compact(
                                 SharedString::from(format!("sec-clear-one-{key}")),
-                                if armed { "Confirm?" } else { "Clear entry" },
+                                if armed { "Confirm clear?" } else { "Clear entry" },
                                 if armed { ButtonTone::DangerSolid } else { ButtonTone::Danger },
                             )
                             .on_click(cx.listener(move |this, _, _, cx| {

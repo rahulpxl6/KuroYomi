@@ -411,6 +411,9 @@ impl Reader {
                 }
             }
             Mode::Vertical => {
+                if target != self.page {
+                    self.cancel_ocr();
+                }
                 self.ocr_selecting = false;
                 self.ocr_drag = None;
                 self.ocr_crop = None;
@@ -477,6 +480,9 @@ impl Reader {
                 let local_i = (part_total.floor() as usize).min(n - 1);
                 let part = (part_total - local_i as f32).clamp(0., 1.);
                 let target = seg.start + local_i;
+                if target != self.page {
+                    self.cancel_ocr();
+                }
                 let col = (self.column_width() * self.zoom).max(1.);
                 let slack = f32::from(self.viewport.height) / 4. / col;
                 let into = self.landing(target, part);
@@ -641,13 +647,19 @@ impl Reader {
                 cx.notify();
             }
             (Mode::Vertical, "home") if no_cmd => {
+                if self.page != 0 {
+                    self.cancel_ocr();
+                }
                 self.reading_up = true;
                 self.strip.scroll_to_reveal_item(0);
                 cx.notify();
             }
             (Mode::Vertical, "end") if no_cmd && !self.pages.is_empty() => {
-                self.reading_up = false;
                 let last = self.pages.len() - 1;
+                if self.page != last {
+                    self.cancel_ocr();
+                }
+                self.reading_up = false;
                 self.strip.scroll_to_reveal_item(self.strip_pos(last));
                 cx.notify();
             }

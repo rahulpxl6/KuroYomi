@@ -197,6 +197,10 @@ impl Reader {
                             this.ocr_cancel = None;
                             this.ocr_err = format!("Couldn't read page bytes: {e}");
                             cx.notify();
+                        } else if this.ocr_gen == ocr_gen {
+                            this.ocr_loading = false;
+                            this.ocr_cancel = None;
+                            cx.notify();
                         }
                     });
                     return;
@@ -222,6 +226,11 @@ impl Reader {
             .await;
             let _ = this.update(cx, |this, cx| {
                 if this.ocr_gen != ocr_gen || this.generation != generation || this.page != page_ix {
+                    if this.ocr_gen == ocr_gen {
+                        this.ocr_loading = false;
+                        this.ocr_cancel = None;
+                        cx.notify();
+                    }
                     return;
                 }
                 this.ocr_loading = false;

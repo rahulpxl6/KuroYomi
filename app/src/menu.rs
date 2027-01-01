@@ -896,6 +896,7 @@ impl SeriesMenu {
                             MenuCmd::MarkUnread => this.mark_all(&all_unread_kb, false, cx),
                             MenuCmd::Categories => {
                                 this.menu_categories = true;
+                                this.cat_focused_idx = Some(0);
                                 cx.notify();
                             }
                             MenuCmd::DeleteRead => {

@@ -20,7 +20,7 @@ pub(super) struct Panels {
     predictions: Vec<(i64, usize)>,
     batch_scroll: gpui::ScrollHandle,
     migrate_src_scroll: gpui::ScrollHandle,
-    calendar_scroll: gpui::UniformListScrollHandle,
+    calendar_scroll: gpui::ScrollHandle,
 }
 
 impl Panels {
@@ -448,7 +448,7 @@ impl Library {
         self.panels.predictions = predictions;
     }
 
-    pub(super) fn panel(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn panel(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let calendar = self.panels.calendar;
         let batch = self.panels.batch_add;
         if !calendar && !self.panels.migration && !batch { return None }
@@ -570,7 +570,7 @@ impl Library {
             .into_any_element()
     }
 
-    fn calendar(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn calendar(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let today = crate::time::local_day(now_ms());
         let start = self.panels.month;
         let end = month_start(start + 32);
@@ -664,67 +664,86 @@ impl Library {
                 )
             })
             .when(!entries.is_empty(), |d| {
-                d.child(
-                    gpui::uniform_list(
-                        ("calendar-list", self.panels.day.map_or(0usize, |d| (d - start + 1).max(1) as usize)),
-                        entries.len(),
-                        cx.processor(move |this, range: std::ops::Range<usize>, _, cx| range.map(|r| {
-                    let (day, i) = entries[r];
-                    let image = this.cover_of(i, cx);
-                    let title = {
-                        let s = &this.series[i];
-                        this.store.read(cx).display_title(&s.source, s.url(), s.title()).to_owned()
-                    };
-                    let source = this.series[i].source_name.clone();
-                    let art = if image.is_none() {
-                        div().w(u(34.)).h(u(50.)).rounded(u(crate::design::resolved().radii.badge)).bg(rgb(theme::panel_bg()))
-                            .flex().items_center().justify_center().text_color(rgb(theme::muted()))
-                            .child(title.chars().next().unwrap_or('?').to_string()).into_any_element()
-                    } else {
-                        cover(image, "", 34., 50., 0)
-                    };
-                    let same_day = r > 0 && entries[r - 1].0 == day;
-                    let when = match day - today {
-                        n if n <= 0 => "Today".into(),
-                        1 => "Tomorrow".into(),
-                        n => format!("In {n} days"),
-                    };
-                    let head_text = format!("{month} {} · {when}", day - start + 1);
-                    let day_count = counts[&day];
-                    div()
-                        .id(("release", i))
-                        .h(u(76.))
-                        .cursor_pointer()
-                        .rounded(u(crate::design::resolved().radii.ctrl))
-                        .px(u(8.))
-                        .pr(u(20.))
-                        .flex()
-                        .flex_col()
-                        .justify_center()
-                        .gap(u(4.))
-                        .hover(|d| d.bg(rgb(theme::hover())))
-                        .when(!same_day, |d| {
-                            d.child(
+                let row_items: Vec<AnyElement> = (0..entries.len())
+                    .map(|r| {
+                        let (day, i) = entries[r];
+                        let image = self.cover_of(i, cx);
+                        let title = {
+                            let s = &self.series[i];
+                            self.store.read(cx).display_title(&s.source, s.url(), s.title()).to_owned()
+                        };
+                        let source = self.series[i].source_name.clone();
+                        let art = if image.is_none() {
+                            div().w(u(34.)).h(u(50.)).rounded(u(crate::design::resolved().radii.badge)).bg(rgb(theme::panel_bg()))
+                                .flex().items_center().justify_center().text_color(rgb(theme::muted()))
+                                .child(title.chars().next().unwrap_or('?').to_string()).into_any_element()
+                        } else {
+                            cover(image, "", 34., 50., 0)
+                        };
+                        let same_day = r > 0 && entries[r - 1].0 == day;
+                        let when = match day - today {
+                            n if n <= 0 => "Today".into(),
+                            1 => "Tomorrow".into(),
+                            n => format!("In {n} days"),
+                        };
+                        let head_text = format!("{month} {} · {when}", day - start + 1);
+                        let day_count = counts[&day];
+                        div()
+                            .id(("release", i))
+                            .w_full()
+                            .flex_none()
+                            .py(u(if same_day { 4. } else { 6. }))
+                            .when(!same_day && r > 0, |d| d.mt(u(6.)))
+                            .cursor_pointer()
+                            .rounded(u(crate::design::resolved().radii.ctrl))
+                            .px(u(8.))
+                            .pr(u(20.))
+                            .flex()
+                            .flex_col()
+                            .justify_center()
+                            .gap(u(4.))
+                            .hover(|d| d.bg(rgb(theme::hover())))
+                            .when(!same_day, |d| {
+                                d.child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(u(6.))
+                                        .child(div().text_size(u(12.)).font_weight(FontWeight::MEDIUM).text_color(rgb(theme::accent_text())).child(head_text))
+                                        .child(crate::ui::badge_count(format!("{day_count}"), true)),
+                                )
+                            })
+                            .child(
                                 div()
                                     .flex()
                                     .items_center()
-                                    .gap(u(6.))
-                                    .child(div().text_size(u(12.)).font_weight(FontWeight::MEDIUM).text_color(rgb(theme::accent_text())).child(head_text))
-                                    .child(crate::ui::badge_count(format!("{day_count}"), false)),
+                                    .gap(u(10.))
+                                    .when(same_day, |d| d.pl(u(12.)).border_l_2().border_color(rgb(theme::rule())))
+                                    .child(art)
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .child(div().truncate().text_size(u(14.)).child(title))
+                                            .child(div().truncate().text_size(u(12.)).text_color(rgb(theme::muted())).child(source)),
+                                    ),
                             )
-                        })
-                        .child(div().flex().items_center().gap(u(10.)).when(same_day, |d| d.pl(u(12.)).border_l_2().border_color(rgb(theme::rule()))).child(art)
-                            .child(div().flex_1().min_w_0()
-                                .child(div().truncate().text_size(u(14.)).child(title))
-                                .child(div().truncate().text_size(u(12.)).text_color(rgb(theme::muted())).child(source))))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.panels.close();
-                            this.open(i, cx);
-                        }))
-                }).collect::<Vec<_>>()),
-                    )
-                    .track_scroll(&self.panels.calendar_scroll)
-                    .size_full(),
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.panels.close();
+                                this.open(i, cx);
+                            }))
+                            .into_any_element()
+                    })
+                    .collect();
+                d.child(
+                    div()
+                        .id(("calendar-list", self.panels.day.map_or(0usize, |d| (d - start + 1).max(1) as usize)))
+                        .size_full()
+                        .overflow_y_scroll()
+                        .track_scroll(&self.panels.calendar_scroll)
+                        .flex()
+                        .flex_col()
+                        .children(row_items),
                 )
                 .child(crate::scrollbar("library-calendar", self.panels.calendar_scroll.clone()))
             });

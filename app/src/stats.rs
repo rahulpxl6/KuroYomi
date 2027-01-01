@@ -228,11 +228,11 @@ fn format_day_tooltip(date_key: &str, chapters: u64, pages: u64, date_fmt: &str,
         .map(|d| crate::time::format_date(d * 86_400_000 + 43_200_000, relative, date_fmt))
         .unwrap_or_else(|| date_key.to_string());
     match (chapters, pages) {
-        (0, 0) => format!("{day_label} · no reading logged"),
-        (c, 0) => format!("{day_label} · {} {}", fmt_num(c), plural(c, "chapter", "chapters")),
-        (0, p) => format!("{day_label} · {} {}", fmt_num(p), plural(p, "page", "pages")),
+        (0, 0) => format!("{day_label} • no reading logged"),
+        (c, 0) => format!("{day_label} • {} {}", fmt_num(c), plural(c, "chapter", "chapters")),
+        (0, p) => format!("{day_label} • {} {}", fmt_num(p), plural(p, "page", "pages")),
         (c, p) => format!(
-            "{day_label} · {} {} · {} {}",
+            "{day_label} • {} {} • {} {}",
             fmt_num(c),
             plural(c, "chapter", "chapters"),
             fmt_num(p),
@@ -500,7 +500,7 @@ pub fn summarize_for_year(store: &Store, sessions: &[SessionStat], today_ms: i64
     let mut completed_series = 0usize;
     let mut unstarted_series = 0usize;
     let mut tracked_series = 0usize;
-    let mut status_map: [usize; 5] = [0; 5]; // Ongoing, Completed, Hiatus, Cancelled, Other
+    let mut status_map: [usize; 6] = [0; 6]; // Ongoing, Completed, Hiatus, Canceled, Licensed, Unknown
     let mut genres: HashMap<String, (String, usize)> = HashMap::new();
     let mut sources: HashMap<String, (String, usize)> = HashMap::new();
 
@@ -540,7 +540,8 @@ pub fn summarize_for_year(store: &Store, sessions: &[SessionStat], today_ms: i64
             2 | 4 => status_map[1] += 1,
             6 => status_map[2] += 1,
             5 => status_map[3] += 1,
-            _ => status_map[4] += 1,
+            3 => status_map[4] += 1,
+            _ => status_map[5] += 1,
         }
         let ov_genre = store.override_for(&s.source, s.url()).map(|o| o.genre.trim()).filter(|g| !g.is_empty());
         let genre_list: Vec<String> = if let Some(raw) = ov_genre {
@@ -754,7 +755,8 @@ pub fn summarize_for_year(store: &Store, sessions: &[SessionStat], today_ms: i64
             ("Completed", status_map[1]),
             ("Hiatus", status_map[2]),
             ("Canceled", status_map[3]),
-            ("Unknown", status_map[4]),
+            ("Licensed", status_map[4]),
+            ("Unknown", status_map[5]),
         ],
         category_counts,
         category_filters,
@@ -1990,9 +1992,9 @@ fn fifty_two_week_heatmap_tooltips_and_recap_ranges_are_exact() {
     assert_eq!(sum.heatmap_weeks.len(), 52);
     assert!(!sum.heatmap_is_past_year);
     let tip = format_day_tooltip("2026-12-28", 2, 44, "ymd", false);
-    assert!(tip.contains("2 chapters · 44 pages"), "got: {tip}");
+    assert!(tip.contains("2 chapters • 44 pages"), "got: {tip}");
     let tip1 = format_day_tooltip("2026-12-28", 1, 1, "ymd", false);
-    assert!(tip1.contains("1 chapter · 1 page"), "got: {tip1}");
+    assert!(tip1.contains("1 chapter • 1 page"), "got: {tip1}");
     let sum_past = summarize_for_year(&store, &sessions, dec_30_2026, Some("2025"));
     assert_eq!(sum_past.heatmap_weeks.len(), 52);
     assert!(sum_past.heatmap_is_past_year);

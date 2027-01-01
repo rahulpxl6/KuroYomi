@@ -297,7 +297,7 @@ impl Settings {
                                 this.clear_confirms();
                                 this.confirm_maint = Some("clear-db");
                                 this.arm_confirm_timer(cx);
-                                this.maint_note = "Click again to remove cached non-library series from the database.".into();
+                                this.maint_note = "Confirm clear non-library DB? Removes cached non-library series from the database.".into();
                             } else {
                                 this.confirm_maint = None;
                                 this.confirm_task = None;
@@ -318,7 +318,7 @@ impl Settings {
                                 this.clear_confirms();
                                 this.confirm_maint = Some("reset-reader");
                                 this.arm_confirm_timer(cx);
-                                this.maint_note = "Click again to reset per-series reader settings across your library.".into();
+                                this.maint_note = "Confirm reset overrides? Resets per-series reader settings across your library.".into();
                             } else {
                                 this.confirm_maint = None;
                                 this.confirm_task = None;
@@ -339,7 +339,7 @@ impl Settings {
                                 this.clear_confirms();
                                 this.confirm_maint = Some("reset-browser-only");
                                 this.arm_confirm_timer(cx);
-                                this.maint_note = "Click again to reset browser-only host overrides and session entries.".into();
+                                this.maint_note = "Confirm reset browser-only hosts? Resets host overrides and session entries.".into();
                             } else {
                                 this.confirm_maint = None;
                                 this.confirm_task = None;
@@ -360,7 +360,7 @@ impl Settings {
                                 this.clear_confirms();
                                 this.confirm_maint = Some("refresh-covers");
                                 this.arm_confirm_timer(cx);
-                                this.maint_note = "Click again to clear cached covers and refetch artwork.".into();
+                                this.maint_note = "Confirm clear covers? Clears cached covers and refetches artwork.".into();
                             } else {
                                 this.confirm_maint = None;
                                 this.confirm_task = None;

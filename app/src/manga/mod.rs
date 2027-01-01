@@ -627,6 +627,7 @@ impl Render for MangaView {
             self.expanded.hash(&mut h);
             self.select_mode.hash(&mut h);
             self.desc_open.hash(&mut h);
+            self.desc_full.get().to_bits().hash(&mut h);
             self.recs_open.hash(&mut h);
             self.recs_loading.hash(&mut h);
             self.tags_open.hash(&mut h);

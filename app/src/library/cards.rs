@@ -250,8 +250,10 @@ impl Library {
                                                     .font_family(crate::fonts::sans())
                                                     .text_size(u(12.5))
                                                     .child(div().text_color(rgb(theme::body())).child(ch_label))
-                                                    .child(div().text_color(rgb(theme::faint())).child("•"))
-                                                    .child(div().text_color(rgb(theme::muted())).child(page_label)),
+                                                    .when(w >= 360., |d| {
+                                                        d.child(div().text_color(rgb(theme::faint())).child("•"))
+                                                            .child(div().text_color(rgb(theme::muted())).child(page_label))
+                                                    }),
                                             )
                                             .when_some(read_label, |d, rl| {
                                                 d.child(
@@ -860,18 +862,16 @@ impl Library {
         } else {
             base_frame.gap(u((8. * r.density_pad_scale).round()))
         };
-        let glow_layer = framed.then(|| {
-            glow_rest.map(|bg| div().absolute().inset_0().bg(bg)).or_else(|| {
-                glow_hover.map(|bg| {
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .opacity(0.)
-                        .group_hover(card_grp.clone(), |s| s.opacity(1.))
-                        .bg(bg)
-                })
+        let glow_layer = glow_rest.map(|bg| div().absolute().inset_0().bg(bg)).or_else(|| {
+            glow_hover.map(|bg| {
+                div()
+                    .absolute()
+                    .inset_0()
+                    .opacity(0.)
+                    .group_hover(card_grp.clone(), |s| s.opacity(1.))
+                    .bg(bg)
             })
-        }).flatten();
+        });
         frame
             .relative()
             .overflow_hidden()
@@ -1563,7 +1563,7 @@ impl Library {
             } else {
                 crate::ui::action_button_compact(SharedString::from(format!("gsub-mk-{gi}-{ci}")), "Read", crate::ui::ButtonTone::Secondary)
                     .w(u(52.))
-                    .h(u(24.))
+                    .h(u(26.))
                     .flex_none()
                     .justify_center()
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -1580,12 +1580,12 @@ impl Library {
                     .flex_none()
                     .flex()
                     .justify_center()
-                    .child(crate::ui::status_pill("Saved", crate::ui::StatusTone::Ok).w_full().h(u(24.)).justify_center())
+                    .child(crate::ui::status_pill("Saved", crate::ui::StatusTone::Ok).w_full().h(u(26.)).justify_center())
                     .into_any_element()
             } else if ch_installed {
                 crate::ui::action_button_compact(SharedString::from(format!("gsub-dl-{gi}-{ci}")), "DL", crate::ui::ButtonTone::Secondary)
                     .w(u(58.))
-                    .h(u(24.))
+                    .h(u(26.))
                     .flex_none()
                     .justify_center()
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -2011,11 +2011,12 @@ impl Library {
                     .child(
                         div()
                             .flex()
-                            .flex_wrap()
                             .items_center()
                             .gap(u(5.))
+                            .min_w_0()
                             .child(
                                 div()
+                                    .flex_1()
                                     .min_w_0()
                                     .truncate()
                                     .font_family(crate::fonts::mono())
@@ -2023,7 +2024,7 @@ impl Library {
                                     .text_color(rgb(theme::faint()))
                                     .child(meta_txt),
                             )
-                            .when(any_excluded, |d| d.child(crate::ui::status_pill("Excluded", crate::ui::StatusTone::Warn))),
+                            .when(any_excluded, |d| d.child(crate::ui::status_pill("Excluded", crate::ui::StatusTone::Warn).flex_none())),
                     )
                     .child(
                         div()

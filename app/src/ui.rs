@@ -2089,7 +2089,7 @@ fn tooltip_box_opt_kbd(label: impl Into<SharedString>, key: Option<&'static str>
             .gap(u(8.))
             .text_size(u(12.))
             .text_color(rgb(theme::text()))
-            .child(div().min_w_0().child(label.into()))
+            .child(div().min_w_0().line_clamp(2).text_ellipsis().child(label.into()))
             .when_some(key.filter(|k| !k.is_empty()), |d, k| d.child(kbd(k))),
         &r,
     )

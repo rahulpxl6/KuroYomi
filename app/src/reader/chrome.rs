@@ -762,6 +762,7 @@ impl Reader {
                 option(SharedString::from(format!("cw-{label}")), label, self.column_w == val).on_click(cx.listener(move |this, _, window, cx| this.set_column_w(val, window, cx)))
             }))
         });
+        let r_bg = crate::design::resolved();
         let bg_opts = div().flex().flex_wrap().w_full().gap(crate::u(4.)).children(READER_BGS.map(|(val, label)| {
             let swatch_hex = match val {
                 "black" => 0x000000u32,
@@ -779,7 +780,7 @@ impl Reader {
                     div()
                         .flex_none()
                         .size(crate::u(9.))
-                        .rounded_full()
+                        .when(r_bg.radius_scale > 0.0, |d| d.rounded_full())
                         .bg(rgb(swatch_hex))
                         .border_1()
                         .border_color(theme::with_alpha(theme::text(), 0x44)),
@@ -1184,14 +1185,15 @@ impl Reader {
         ];
         let re_var = crate::design::resolved().families.reader_empty;
         let is_var_d_rail = re_var == crate::design::Variant::D && show_rail;
+        let bar_h_extra = ((self.bar_height.get() / crate::zoom().max(0.5)) - 44.).max(0.);
         let keys_bottom = if is_var_d_rail {
             24.
         } else if re_var == crate::design::Variant::D {
-            72.
+            72. + bar_h_extra
         } else if re_var == crate::design::Variant::B && self.mode == Mode::Paged {
-            96.
+            96. + bar_h_extra
         } else {
-            144.
+            144. + bar_h_extra
         };
         let keys_right = if is_var_d_rail { 68. } else if show_rail { 72. } else if re_var == crate::design::Variant::D { 16. } else { 28. };
         let keys_menu = panel("keys-menu")
@@ -1401,7 +1403,8 @@ impl Reader {
                     .when(len == 0, |d| d.child(div().p(crate::u(16.)).text_size(crate::u(13.)).text_color(rgb(theme::muted())).child("No chapters match.")))
                     .when(len > 0, |d| d.child(list.pr(crate::u(crate::ui::dynamic_scroll_gutter(f32::from(self.chapter_scroll.0.borrow().base_handle.max_offset().y))))).child(crate::scrollbar("reader-chapters", self.chapter_scroll.clone()))),
             );
-        above_bar(panel)
+        let bar_h_extra = ((self.bar_height.get() / crate::zoom().max(0.5)) - 44.).max(0.);
+        above_bar(panel, bar_h_extra)
     }
 
 
@@ -1447,8 +1450,8 @@ pub(super) fn panel(id: &'static str) -> gpui::Stateful<gpui::Div> {
     )
 }
 
-pub(super) fn above_bar(panel: gpui::Stateful<gpui::Div>) -> AnyElement {
-    let bottom = if crate::design::resolved().families.reader_empty == crate::design::Variant::B { 96. } else { 84. };
+pub(super) fn above_bar(panel: gpui::Stateful<gpui::Div>, bar_h_extra: f32) -> AnyElement {
+    let bottom = (if crate::design::resolved().families.reader_empty == crate::design::Variant::B { 96. } else { 84. }) + bar_h_extra;
     div().absolute().bottom(crate::u(bottom)).left_0().right_0().flex().justify_center().child(panel).into_any_element()
 }
 

@@ -897,14 +897,6 @@ impl Render for Reader {
 
         let reader_bg = bg_from_pref(&self.bg_mode, self.auto_bg);
         let reader_fg = theme::on(reader_bg);
-        let prefs = self.store.read(cx).prefs();
-        let dim_alpha = match prefs.reader_brightness {
-            0 | 100.. => 0u8,
-            b => (((100 - b.clamp(35, 99)) as f32 / 100.) * 255.).round().clamp(0., 255.) as u8,
-        };
-        let warm_tint = prefs.reader_tint == "warm";
-        let warm_alpha = if self.warm_strength == 0 { 28u32 } else { self.warm_strength }.clamp(10, 80);
-        let _ = (dim_alpha, warm_tint, warm_alpha);
         let (show_hud, show_tap_zones, tap_zones, v_tap_zones, tap_invert, tap_smaller, always_transition) = {
             let p = self.store.read(cx).prefs();
             (
@@ -1898,7 +1890,7 @@ impl Render for Reader {
                                     .child(
                                         button("more-btn", on)
                                             .px(crate::u(10.))
-                                            .tooltip(|_, cx| cx.new(|_| crate::Tip("More actions".into())).into())
+                                            .when(!on, |b| b.tooltip(|_, cx| cx.new(|_| crate::Tip("More actions".into())).into()))
                                             .child(
                                                 gpui::svg()
                                                     .path("icons/more.svg")
@@ -1983,12 +1975,13 @@ impl Reader {
                 let ocr_show_rail = self.vertical_seekbar(cx)
                     && (self.chrome || self.menu.is_some() || r_ocr.families.reader_empty == crate::design::Variant::D);
                 let right_offset = if !self.ocr_dock_left && ocr_show_rail { 72. } else { 20. };
+                let ocr_reserve = if ocr_show_rail { 92. } else { 40. };
                 let top_offset = if self.ocr_dock_left || show_top_clearance {
                     if r_ocr.families.reader_empty == crate::design::Variant::D { 62. } else { 56. }
                 } else {
                     20.
                 };
-                let ocr_w = crate::u(390.).min((self.viewport.width - crate::u(right_offset + 20.)).max(crate::u(220.)));
+                let ocr_w = crate::u(390.).min((self.viewport.width - crate::u(ocr_reserve)).max(crate::u(220.)));
                 r.child(
                     div()
                         .id("ocr-panel")

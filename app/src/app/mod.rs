@@ -66,7 +66,7 @@ pub(super) fn set_scale_factor(s: f32) {
     SCALE_FACTOR.store(s.to_bits(), Ordering::Relaxed);
 }
 
-pub(super) fn set_zoom(z: f32) {
+pub(crate) fn set_zoom(z: f32) {
     let z = if z.is_finite() { z } else { 1.0 };
     ZOOM.store(((z * 10.).round() / 10.).clamp(0.7, 2.0).to_bits(), Ordering::Relaxed);
 }
@@ -269,7 +269,7 @@ pub(crate) fn remove_history_button(
         .cursor_pointer()
         // Over a cover it needs its own backing to show on bright art
         .when(overlay, |d| d.absolute().top(u(6.)).right(u(6.)).size(u(26.)).rounded(u(design::resolved().radii.pill)).bg(theme::scrim(0xB8)).hover(|s| s.bg(theme::scrim(0xE0))))
-        .opacity(if overlay { 0.0 } else { 0.65 })
+        .opacity(0.0)
         .group_hover(grp, |s| s.opacity(1.0))
         .tooltip(|_, cx| cx.new(|_| Tip("Remove from history".into())).into())
         .child(

@@ -780,9 +780,9 @@ impl Feed {
                         let title_h = if scrim {
                             0.
                         } else if divider_card && r.edge_style != crate::design::EdgeStyle::SolidFill {
-                            38. + (6. * r.density_pad_scale).round()
+                            38. + (8. * r.density_pad_scale).round()
                         } else {
-                            34. + (6. * r.density_pad_scale).round()
+                            34. + (8. * r.density_pad_scale).round()
                         };
                         let tile_h = cover_h + title_h + if framed { (6. * r.density_pad_scale).round() * 2. } else { 0. };
                         let more_tile = {

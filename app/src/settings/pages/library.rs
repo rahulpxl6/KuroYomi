@@ -173,7 +173,12 @@ impl Settings {
                     .into_iter()
                     .map(|(val, lbl)| {
                         let store = self.store.clone();
-                        choice_item(SharedString::from(format!("cnt-mode-{lbl}")), lbl, prefs.library_count_mode == val)
+                        let active = if val.is_empty() {
+                            prefs.library_count_mode != "total"
+                        } else {
+                            prefs.library_count_mode == val
+                        };
+                        choice_item(SharedString::from(format!("cnt-mode-{lbl}")), lbl, active)
                             .on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.library_count_mode = val.to_string())))
                             .into_any_element()
                     })
@@ -357,7 +362,7 @@ impl Settings {
                     )
                     .flex_none()
                     .tooltip(move |_, cx| {
-                        let tip = if armed { "Click again to delete category (can undo)" } else { "Delete category" };
+                        let tip = if armed { "Confirm delete category? (can undo)" } else { "Delete category" };
                         cx.new(|_| crate::Tip(tip.into())).into()
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {

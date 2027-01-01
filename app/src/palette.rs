@@ -147,7 +147,7 @@ fn palette_layout(vp_w: f32, vp_h: f32, zoom: f32, variant: design::Variant) -> 
     let pad_top = (vp_h * 0.12).clamp((16. * z).min(vp_h * 0.1), 110. * z);
     let rise_px = (12. * z).min((vp_h - pad_top - pad_bottom - 140. * z).max(0.) * 0.25);
     let avail_h = (vp_h - pad_top - pad_bottom - rise_px).max(1.);
-    let box_max_h = avail_h.min(520. * z);
+    let box_max_h = avail_h.min(480. * z);
     let box_w = (vp_w - pad_x * 2.).max(1.).min(palette_max_box_w_logical(variant) * z);
     let chrome_h = palette_chrome_h_logical(box_w / z, palette_compact_footer(variant)) * z;
     let list_h = (box_max_h - chrome_h).max(row_h_logical * z);
@@ -386,10 +386,19 @@ impl Root {
             .filter(|s| store.is_visible(crate::store::Area::Library, s, false))
             .filter(|s| {
                 let disp = store.display_title(&s.source, s.url(), s.title());
-                let author = s.manga["author"].as_str().unwrap_or("");
-                let artist = s.manga["artist"].as_str().unwrap_or("");
-                let genre = s.manga["genre"].as_str().unwrap_or("");
-                hit(disp) || hit(s.title()) || hit(&s.source_name) || hit(author) || hit(artist) || hit(genre)
+                let ov = store.override_for(&s.source, s.url());
+                let author = ov.and_then(|o| (!o.author.is_empty()).then_some(o.author.as_str())).or_else(|| s.manga["author"].as_str()).unwrap_or("");
+                let artist = ov.and_then(|o| (!o.artist.is_empty()).then_some(o.artist.as_str())).or_else(|| s.manga["artist"].as_str()).unwrap_or("");
+                let genre_hit = if let Some(g) = ov.and_then(|o| (!o.genre.is_empty()).then_some(o.genre.as_str())) {
+                    hit(g)
+                } else {
+                    match &s.manga["genre"] {
+                        serde_json::Value::String(g) => hit(g),
+                        serde_json::Value::Array(arr) => arr.iter().filter_map(|v| v.as_str()).any(hit),
+                        _ => q.is_empty(),
+                    }
+                };
+                hit(disp) || hit(s.title()) || hit(&s.source_name) || hit(author) || hit(artist) || genre_hit
             })
             .map(|s| {
                 let title = store.display_title(&s.source, s.url(), s.title()).to_string();
