@@ -171,6 +171,7 @@ impl Reader {
             &[
                 self.top_bar_bounds.get(),
                 self.bar_bounds.get(),
+                self.transition_bounds.get(),
                 self.scrubber_bounds.get(),
                 self.filmstrip_bounds.get(),
                 self.layout_bounds.get(),
@@ -248,6 +249,7 @@ impl Reader {
                 .is_some_and(is_wide)
         {
             if delta > 0 && !self.split_step {
+                self.cancel_ocr();
                 self.ocr_selecting = false;
                 self.ocr_drag = None;
                 self.ocr_crop = None;
@@ -261,6 +263,7 @@ impl Reader {
                 self.sync(Some(window), cx);
                 return cx.notify();
             } else if delta < 0 && self.split_step {
+                self.cancel_ocr();
                 self.ocr_selecting = false;
                 self.ocr_drag = None;
                 self.ocr_crop = None;
@@ -283,6 +286,7 @@ impl Reader {
         } else if next as usize >= self.pages.len() {
             self.next_chapter(cx);
         } else {
+            self.cancel_ocr();
             self.ocr_selecting = false;
             self.ocr_drag = None;
             self.ocr_crop = None;
@@ -331,6 +335,7 @@ impl Reader {
             if next >= self.pages.len() {
                 self.next_chapter(cx);
             } else {
+                self.cancel_ocr();
                 self.page = next;
                 self.status = "Loading page…".into();
                 self.sync(Some(window), cx);
@@ -346,6 +351,7 @@ impl Reader {
                     self.open_chapter(i, usize::MAX, cx);
                 }
             } else {
+                self.cancel_ocr();
                 let prev = self.page_size(self.page - 1, cx);
                 let prev2 = self.page.checked_sub(2).and_then(|i| self.page_size(i, cx));
                 self.page = double_step_back(self.page, self.shift_pages, prev, prev2);
@@ -391,6 +397,7 @@ impl Reader {
                 if target == self.page {
                     return;
                 }
+                self.cancel_ocr();
                 self.ocr_selecting = false;
                 self.ocr_drag = None;
                 self.ocr_crop = None;
@@ -449,6 +456,7 @@ impl Reader {
                 if i == self.page {
                     return;
                 }
+                self.cancel_ocr();
                 self.ocr_selecting = false;
                 self.ocr_drag = None;
                 self.ocr_crop = None;
@@ -601,6 +609,7 @@ impl Reader {
             (Mode::Paged, "space" | "pagedown" | "down" | "j") if no_cmd => self.go(1, window, cx),
             (Mode::Paged, "pageup" | "up" | "k") if no_cmd => self.go(-1, window, cx),
             (Mode::Paged, "home") if no_cmd => {
+                self.cancel_ocr();
                 self.ocr_selecting = false;
                 self.ocr_drag = None;
                 self.ocr_crop = None;
@@ -616,6 +625,7 @@ impl Reader {
                 cx.notify();
             }
             (Mode::Paged, "end") if no_cmd && !self.pages.is_empty() => {
+                self.cancel_ocr();
                 self.ocr_selecting = false;
                 self.ocr_drag = None;
                 self.ocr_crop = None;

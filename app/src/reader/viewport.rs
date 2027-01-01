@@ -278,15 +278,18 @@ impl Reader {
                     .items_center()
                     .justify_center()
                     .gap(crate::u(16.))
-                    .child(div().w(px((col * 0.25).min(180.))).h(px(1.)).bg(rgb(theme::line())))
+                    .child(div().w(px((col * 0.25).min(f32::from(crate::u(180.))))).h(px(1.)).bg(rgb(theme::line())))
                     .child(
                         div()
+                            .min_w_0()
+                            .max_w(crate::u(320.))
+                            .truncate()
                             .text_size(crate::u(14.))
                             .text_color(rgb(theme::muted()))
                             .font_family(crate::fonts::mono())
                             .child(name),
                     )
-                    .child(div().w(px((col * 0.25).min(180.))).h(px(1.)).bg(rgb(theme::line())))
+                    .child(div().w(px((col * 0.25).min(f32::from(crate::u(180.))))).h(px(1.)).bg(rgb(theme::line())))
                     .into_any_element()
             }
             StripEntry::Page(page_ix) => {
@@ -294,7 +297,17 @@ impl Reader {
                 self.track.laid.insert(page_ix, ratio);
                 let seg = self.segment(page_ix);
                 let body = match self.peek_page(&self.key(page_ix), cx) {
-                    Some(picture) => picture_element(&picture, col, self.scale).into_any_element(),
+                    Some(picture) => {
+                        let prefs = self.store.read(cx).prefs();
+                        let dim_alpha = match prefs.reader_brightness {
+                            0 | 100.. => 0u8,
+                            b => (((100 - b.clamp(35, 99)) as f32 / 100.) * 255.).round().clamp(0., 255.) as u8,
+                        };
+                        let warm_alpha = (prefs.reader_tint == "warm").then(|| {
+                            if self.warm_strength == 0 { 28u32 } else { self.warm_strength }.clamp(10, 80)
+                        });
+                        picture_element_tinted(&picture, col, self.scale, warm_alpha, dim_alpha).into_any_element()
+                    }
                     None => {
                         let local_page = page_ix.saturating_sub(seg.start);
                         let failed = self.failed.contains(&page_ix);
@@ -360,30 +373,47 @@ impl Reader {
 /// Renders tiles with `ObjectFit::Fill`, device-pixel snapped edges, and 1px opaque gutter overlap
 /// so bilinear scaling and sub-pixel rounding never leave hairline seams between tiles.
 pub(super) fn picture_element(picture: &Picture, width: f32, dev_scale: f32) -> impl IntoElement {
+    picture_element_tinted(picture, width, dev_scale, None, 0)
+}
+
+/// Renders a page picture with optional warm/dimming overlays scoped strictly to image bounds (`rd-dim-A`).
+pub(super) fn picture_element_tinted(
+    picture: &Picture,
+    width: f32,
+    dev_scale: f32,
+    warm_alpha: Option<u32>,
+    dim_alpha: u8,
+) -> impl IntoElement {
     let ds = dev_scale.max(1.);
     let snap = |v: f32| (v * ds).round() / ds;
-    div().flex().flex_col().children(picture.bands.iter().map(|band| {
-        let bw = band.width.max(1) as f32;
-        let bh = band.height.max(1) as f32;
-        let draw_w = snap(width).max(1. / ds);
-        let draw_h = snap(width * bh / bw).max(1. / ds);
-        let sx = draw_w / bw;
-        let sy = draw_h / bh;
-        div().relative().flex_none().w(px(draw_w)).h(px(draw_h)).children(band.tiles.iter().enumerate().map(|(i, tile)| {
-            let rect = band.rects.get(i).copied().unwrap_or_else(|| {
-                let s = tile.size(0);
-                images::TileRect { x: 0, y: 0, w: s.width.0.max(0) as u32, h: s.height.0.max(0) as u32, tex_w: s.width.0.max(0) as u32, tex_h: s.height.0.max(0) as u32 }
-            });
-            let (x0, y0, tw, th) = snap_tile_bounds(rect, sx, sy, ds);
-            img(tile.clone())
-                .object_fit(ObjectFit::Fill)
-                .absolute()
-                .left(px(x0))
-                .top(px(y0))
-                .w(px(tw))
-                .h(px(th))
+    div()
+        .relative()
+        .flex()
+        .flex_col()
+        .children(picture.bands.iter().map(|band| {
+            let bw = band.width.max(1) as f32;
+            let bh = band.height.max(1) as f32;
+            let draw_w = snap(width).max(1. / ds);
+            let draw_h = snap(width * bh / bw).max(1. / ds);
+            let sx = draw_w / bw;
+            let sy = draw_h / bh;
+            div().relative().flex_none().w(px(draw_w)).h(px(draw_h)).children(band.tiles.iter().enumerate().map(|(i, tile)| {
+                let rect = band.rects.get(i).copied().unwrap_or_else(|| {
+                    let s = tile.size(0);
+                    images::TileRect { x: 0, y: 0, w: s.width.0.max(0) as u32, h: s.height.0.max(0) as u32, tex_w: s.width.0.max(0) as u32, tex_h: s.height.0.max(0) as u32 }
+                });
+                let (x0, y0, tw, th) = snap_tile_bounds(rect, sx, sy, ds);
+                img(tile.clone())
+                    .object_fit(ObjectFit::Fill)
+                    .absolute()
+                    .left(px(x0))
+                    .top(px(y0))
+                    .w(px(tw))
+                    .h(px(th))
+            }))
         }))
-    }))
+        .when_some(warm_alpha, |d, wa| d.child(div().absolute().inset_0().bg(gpui::rgba(0xE8A85000 | wa))))
+        .when(dim_alpha > 0, |d| d.child(div().absolute().inset_0().bg(theme::with_alpha(0x000000, dim_alpha))))
 }
 
 
@@ -560,10 +590,17 @@ impl Render for Reader {
                 };
                 match (first, second) {
                     (Some(a), Some(b)) => {
-                        let (invert_double, center_margin) = {
+                        let (invert_double, center_margin, bright_p, tint_p) = {
                             let p = self.store.read(cx).prefs();
-                            (p.reader_invert_double, p.reader_center_margin)
+                            (p.reader_invert_double, p.reader_center_margin, p.reader_brightness, p.reader_tint.clone())
                         };
+                        let dim_p = match bright_p {
+                            0 | 100.. => 0u8,
+                            b => (((100 - b.clamp(35, 99)) as f32 / 100.) * 255.).round().clamp(0., 255.) as u8,
+                        };
+                        let warm_p = (tint_p == "warm").then(|| {
+                            if self.warm_strength == 0 { 28u32 } else { self.warm_strength }.clamp(10, 80)
+                        });
                         let swap = self.rtl ^ invert_double;
                         let (left_pic, right_pic) = if swap { (b, a) } else { (a, b) };
                         let base_gap = if center_margin > 0 { center_margin as f32 } else { self.page_gap as f32 };
@@ -586,12 +623,23 @@ impl Render for Reader {
                                     .when(gap > 0., |d| d.gap(px(gap)))
                                     .left(px(self.pan.x))
                                     .top(px(self.pan.y))
-                                    .child(picture_element(&left_pic, lw, self.scale))
-                                    .child(picture_element(&right_pic, rw, self.scale)),
+                                    .child(picture_element_tinted(&left_pic, lw, self.scale, warm_p, dim_p))
+                                    .child(picture_element_tinted(&right_pic, rw, self.scale, warm_p, dim_p)),
                             )
                             .into_any_element()
                     }
                     (Some(picture), None) => {
+                        let (bright_p, tint_p) = {
+                            let p = self.store.read(cx).prefs();
+                            (p.reader_brightness, p.reader_tint.clone())
+                        };
+                        let dim_p = match bright_p {
+                            0 | 100.. => 0u8,
+                            b => (((100 - b.clamp(35, 99)) as f32 / 100.) * 255.).round().clamp(0., 255.) as u8,
+                        };
+                        let warm_p = (tint_p == "warm").then(|| {
+                            if self.warm_strength == 0 { 28u32 } else { self.warm_strength }.clamp(10, 80)
+                        });
                         let (w, h) = picture_size(&picture);
                         let width = fit_with_scale((w, h), self.viewport, &self.scale_mode) * self.zoom;
                         self.pan.x = clamp_pan(self.pan.x, width, f32::from(self.viewport.width));
@@ -605,7 +653,7 @@ impl Render for Reader {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(div().relative().flex_none().left(px(self.pan.x)).top(px(self.pan.y)).child(picture_element(&picture, width, self.scale)))
+                            .child(div().relative().flex_none().left(px(self.pan.x)).top(px(self.pan.y)).child(picture_element_tinted(&picture, width, self.scale, warm_p, dim_p)))
                             .when(second_failed, |d| {
                                 d.child(
                                     div()
@@ -856,6 +904,7 @@ impl Render for Reader {
         };
         let warm_tint = prefs.reader_tint == "warm";
         let warm_alpha = if self.warm_strength == 0 { 28u32 } else { self.warm_strength }.clamp(10, 80);
+        let _ = (dim_alpha, warm_tint, warm_alpha);
         let (show_hud, show_tap_zones, tap_zones, v_tap_zones, tap_invert, tap_smaller, always_transition) = {
             let p = self.store.read(cx).prefs();
             (
@@ -895,9 +944,24 @@ impl Render for Reader {
             .relative()
             .bg(rgb(reader_bg))
             .text_color(rgb(reader_fg))
+            .cursor({
+                let (cw_cur, ch_cur) = self.current_page_bounds(cx);
+                let can_pan_cur = !self.scrubbing
+                    && !self.chrome_hover
+                    && self.menu.is_none()
+                    && !self.ocr_open
+                    && (cw_cur > f32::from(self.viewport.width) + 1. || (self.mode == Mode::Paged && ch_cur > f32::from(self.viewport.height) + 1.));
+                if self.ocr_selecting {
+                    gpui::CursorStyle::Crosshair
+                } else if self.drag_pan.is_some() {
+                    gpui::CursorStyle::ClosedHand
+                } else if can_pan_cur {
+                    gpui::CursorStyle::OpenHand
+                } else {
+                    gpui::CursorStyle::Arrow
+                }
+            })
             .child(body)
-            .when(warm_tint, |d| d.child(div().absolute().inset_0().bg(gpui::rgba(0xE8A85000 | warm_alpha))))
-            .when(dim_alpha > 0, |d| d.child(div().absolute().inset_0().bg(theme::with_alpha(0x000000, dim_alpha))))
             .when(show_tap_zones && active_preset != "none" && !active_preset.is_empty() || (self.mode == Mode::Paged && show_tap_zones && active_preset != "none"), |d| {
                 d.child(
                     div().absolute().inset_0().children(active_zones.iter().map(|z| {
@@ -980,10 +1044,24 @@ impl Render for Reader {
                     24.
                 };
                 let pt_bottom = if !self.chrome { 24. } else { 132. };
+                let tb_cell = self.transition_bounds.clone();
                 root = root.child(
                     crate::ui::apply_surface_rim(
                         div()
                             .id("paged-transition")
+                                .relative()
+                                .child(
+                                    canvas(
+                                        move |b, _, _| {
+                                            tb_cell.set(Some(b));
+                                        },
+                                        |_, _, _, _| {},
+                                    )
+                                    .absolute()
+                                    .top_0()
+                                    .left_0()
+                                    .size_full(),
+                                )
                                 .absolute()
                                 .right(crate::u(pt_right))
                                 .bottom(crate::u(pt_bottom))
@@ -1108,6 +1186,7 @@ impl Render for Reader {
         if !self.chrome && !self.scrubbing && self.menu.is_none() {
             self.top_bar_bounds.set(None);
             self.bar_bounds.set(None);
+            self.transition_bounds.set(None);
             self.scrubber_bounds.set(None);
             self.filmstrip_bounds.set(None);
             if show_hud && seg.len > 0 {
@@ -1158,10 +1237,157 @@ impl Render for Reader {
         }
         let show_rail = show_scrubber && slider && vertical_seek;
         let root = root.when(show_scrubber && slider, |r| r.child(self.scrubber(cx)));
+        let back_series_title = (!show_hud).then(|| {
+            let url = self.manga["url"].as_str().unwrap_or("");
+            let raw_t = self.manga["title"].as_str().unwrap_or("");
+            let t = self.store.read(cx).display_title(&self.source.id, url, raw_t);
+            if t.is_empty() { chapter.to_string() } else { format!("{t} · {chapter}") }
+        });
+        let compact_bar = f32::from(self.viewport.width) < f32::from(crate::u(800.));
+        let bar_h_extra = ((self.bar_height.get() / crate::zoom().max(0.5)) - 44.).max(0.);
         let root = match self.menu {
             Some(Menu::Chapters) => root.child(self.chapter_list(cx)),
             Some(Menu::Layout) => root.child(self.layout_panel(show_rail, cx)),
             Some(Menu::Keys) => root.child(self.keys_panel(show_rail, cx)),
+            Some(Menu::More) => {
+                let lb = self.layout_bounds.clone();
+                let r_m = crate::design::resolved();
+                let prefs_m = self.store.read(cx).prefs();
+                let (zoom_locked, min_z, max_z) = self.zoom_bounds(cx);
+                let show_bm = !prefs_m.reader_hidden_buttons.iter().any(|b| b == "bookmark");
+                let show_as = !paged && !prefs_m.reader_hidden_buttons.iter().any(|b| b == "auto_scroll");
+                let show_zm = !prefs_m.reader_hidden_buttons.iter().any(|b| b == "zoom");
+                let show_ocr = !prefs_m.reader_hidden_buttons.iter().any(|b| b == "ocr");
+                let more_bottom = (if re_var == crate::design::Variant::B { 96. } else { 84. }) + bar_h_extra;
+                let more_panel = crate::ui::apply_overlay_rim_stateful(
+                    div()
+                        .id("reader-more-menu")
+                        .occlude()
+                        .relative()
+                        .w(crate::u(240.))
+                        .p(crate::u(10.))
+                        .rounded(crate::u(r_m.radii.card))
+                        .bg(rgb(theme::surface()))
+                        .shadow_lg()
+                        .flex()
+                        .flex_col()
+                        .gap(crate::u(6.))
+                        .child(
+                            canvas(
+                                move |b, _, _| { lb.set(Some(b)); },
+                                |_, _, _, _| {},
+                            )
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .size_full(),
+                        ),
+                    &r_m,
+                )
+                    .when(show_bm, |d| {
+                        d.child(
+                            crate::ui::action_button_compact(
+                                "more-bookmark",
+                                if bookmarked { "Remove bookmark" } else { "Bookmark chapter" },
+                                if bookmarked { crate::ui::ButtonTone::Primary } else { crate::ui::ButtonTone::Secondary },
+                            )
+                            .w_full()
+                            .justify_start()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.toggle_bookmark_chapter(cx);
+                            })),
+                        )
+                    })
+                    .when(show_as, |d| {
+                        d.child(
+                            crate::ui::action_button_compact(
+                                "more-autoscroll",
+                                if self.auto_scrolling { "Pause auto-scroll" } else { "Auto-scroll" },
+                                if self.auto_scrolling { crate::ui::ButtonTone::Primary } else { crate::ui::ButtonTone::Secondary },
+                            )
+                            .w_full()
+                            .justify_start()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.toggle_auto_scroll(cx);
+                            })),
+                        )
+                    })
+                    .when(show_zm, |d| {
+                        d.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(crate::u(4.))
+                                .child(
+                                    crate::ui::action_button_compact("more-zoom-out", "-", crate::ui::ButtonTone::Secondary)
+                                        .when(zoom_locked || self.zoom <= min_z, |b| b.opacity(0.35))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.set_zoom(this.zoom - ZOOM_STEP, cx);
+                                        })),
+                                )
+                                .child(
+                                    crate::ui::action_button_compact("more-zoom-reset", format!("{:.0}%", self.zoom * 100.), crate::ui::ButtonTone::Secondary)
+                                        .flex_1()
+                                        .justify_center()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.reset_zoom(cx);
+                                        })),
+                                )
+                                .child(
+                                    crate::ui::action_button_compact("more-zoom-in", "+", crate::ui::ButtonTone::Secondary)
+                                        .when(zoom_locked || self.zoom >= max_z, |b| b.opacity(0.35))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.set_zoom(this.zoom + ZOOM_STEP, cx);
+                                        })),
+                                ),
+                        )
+                    })
+                    .when(show_ocr, |d| {
+                        d.child(
+                            crate::ui::action_button_compact(
+                                "more-ocr",
+                                if self.ocr_open { "Close OCR" } else { "OCR & dictionary" },
+                                if self.ocr_open { crate::ui::ButtonTone::Primary } else { crate::ui::ButtonTone::Secondary },
+                            )
+                            .w_full()
+                            .justify_start()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.menu = None;
+                                this.layout_bounds.set(None);
+                                if this.ocr_open {
+                                    this.close_ocr_drawer(cx);
+                                } else {
+                                    this.run_ocr(cx);
+                                }
+                            })),
+                        )
+                    })
+                    .child(
+                        crate::ui::action_button_compact("more-keys", "Shortcuts (?)", crate::ui::ButtonTone::Ghost)
+                            .w_full()
+                            .justify_start()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.toggle_menu(Menu::Keys, cx);
+                            })),
+                    );
+                root.child(
+                    div()
+                        .absolute()
+                        .bottom(crate::u(more_bottom))
+                        .left_0()
+                        .right_0()
+                        .flex()
+                        .justify_center()
+                        .child(more_panel),
+                )
+            }
             None => root,
         };
         let (has_prev, has_next) = (self.adjacent(self.chapter, false, cx).is_some(), self.adjacent(self.chapter, true, cx).is_some());
@@ -1256,7 +1482,26 @@ impl Render for Reader {
                                 .hover(|s| s.bg(rgb(theme::hover())))
                                 .on_hover(cx.listener(hover))
                                 .child(crate::ui::chevron_icon(12., theme::text(), crate::ui::ChevronDir::Left))
-                                .child("Back")
+                                .child(if let Some(ctx_lbl) = back_series_title.clone() {
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(crate::u(6.))
+                                        .min_w_0()
+                                        .child("Back")
+                                        .child(div().w(px(1.)).h(crate::u(14.)).bg(rgb(theme::line())))
+                                        .child(
+                                            div()
+                                                .max_w(crate::u(260.))
+                                                .truncate()
+                                                .text_size(crate::u(12.))
+                                                .text_color(rgb(theme::muted()))
+                                                .child(ctx_lbl),
+                                        )
+                                        .into_any_element()
+                                } else {
+                                    div().child("Back").into_any_element()
+                                })
                                 .on_click(cx.listener(|_, _, _, cx| {
                                     cx.stop_propagation();
                                     cx.emit(ReaderEvent::Close);
@@ -1392,14 +1637,8 @@ impl Render for Reader {
                 r.child(build_hud_pill(bar_bottom, 16., max_w, &top_clock, &hud_panel_note, hud_pct))
             })
             .children(self.notice.clone().map(|n| {
-                let narrow_bar = f32::from(self.viewport.width) < f32::from(crate::u(1040.));
-                let notice_bottom = if hud_fits_with_chrome {
-                    bar_bottom + 42.
-                } else if narrow_bar {
-                    bar_bottom + 54.
-                } else {
-                    bar_bottom + 4.
-                };
+                let measured_bar_h = (self.bar_height.get() / crate::zoom().max(0.5)).max(44.);
+                let notice_bottom = bar_bottom + measured_bar_h + 8. + if hud_fits_with_chrome { 30. } else { 0. };
                 let notice_left = if is_var_d { 16. } else { 28. };
                 div()
                     .absolute()
@@ -1414,7 +1653,7 @@ impl Render for Reader {
                     .text_color(rgb(theme::muted()))
                     .child(n)
             }))
-            .when(keys_fit, |d| {
+            .when(keys_fit && !compact_bar, |d| {
                 let r_keys = crate::design::resolved();
                 d.child(
                     crate::ui::apply_overlay_rim_stateful(
@@ -1450,12 +1689,16 @@ impl Render for Reader {
                             .relative()
                             .child({
                                 let bar_right = self.bar_right.clone();
+                                let bar_height = self.bar_height.clone();
                                 let bar_bounds = self.bar_bounds.clone();
                                 canvas(
                                     move |b, window, _| {
                                         bar_bounds.set(Some(b));
                                         let right = f32::from(b.origin.x + b.size.width);
-                                        if bar_right.replace(right) != right {
+                                        let bh = f32::from(b.size.height);
+                                        let changed_r = bar_right.replace(right) != right;
+                                        let changed_h = (bar_height.replace(bh) - bh).abs() > 0.5;
+                                        if changed_r || changed_h {
                                             window.on_next_frame(|window, _| window.refresh());
                                         }
                                     },
@@ -1525,7 +1768,7 @@ impl Render for Reader {
                                     this.next_chapter(cx);
                                 })),
                         )
-                        .when(!self.store.read(cx).prefs().reader_hidden_buttons.iter().any(|b| b == "bookmark"), |d| {
+                        .when(!compact_bar && !self.store.read(cx).prefs().reader_hidden_buttons.iter().any(|b| b == "bookmark"), |d| {
                             d.child(
                                 button("bookmark-ch", false)
                                     .px(crate::u(10.))
@@ -1537,7 +1780,7 @@ impl Render for Reader {
                                     })),
                             )
                         })
-                        .when(!paged && !self.store.read(cx).prefs().reader_hidden_buttons.iter().any(|b| b == "auto_scroll"), |d| {
+                        .when(!compact_bar && !paged && !self.store.read(cx).prefs().reader_hidden_buttons.iter().any(|b| b == "auto_scroll"), |d| {
                             d.child(
                                 button("auto-scroll", scrolling)
                                     .child(if scrolling { "Pause" } else { "Auto" })
@@ -1547,75 +1790,139 @@ impl Render for Reader {
                                     })),
                             )
                         })
-                        .when(!self.store.read(cx).prefs().reader_hidden_buttons.iter().any(|b| b == "zoom"), |d| {
+                        .when(!compact_bar && !self.store.read(cx).prefs().reader_hidden_buttons.iter().any(|b| b == "zoom"), |d| {
                             let (zoom_locked, min_z, max_z) = self.zoom_bounds(cx);
-                            d.child(divider())
-                                .child(
-                                    button("zoom-out", false)
-                                        .child(crate::ui::minus_icon(11., theme::body()))
-                                        .when(zoom_locked || self.zoom <= min_z, |d| d.opacity(0.3))
-                                        .tooltip(|_, cx| cx.new(|_| crate::Tip("Zoom out (-)".into())).into())
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            cx.stop_propagation();
-                                            this.set_zoom(this.zoom - ZOOM_STEP, cx)
-                                        })),
-                                )
-                                .child(button("zoom-reset", false).min_w(crate::u(56.)).justify_center().when(zoom_locked, |d| d.opacity(0.3)).child(format!("{:.0}%", self.zoom * 100.)).on_click(cx.listener(|this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.reset_zoom(cx)
-                                })))
-                                .child(
-                                    button("zoom-in", false)
-                                        .child(crate::ui::plus_icon(11., theme::body()))
-                                        .when(zoom_locked || self.zoom >= max_z, |d| d.opacity(0.3))
-                                        .tooltip(|_, cx| cx.new(|_| crate::Tip("Zoom in (+)".into())).into())
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            cx.stop_propagation();
-                                            this.set_zoom(this.zoom + ZOOM_STEP, cx)
-                                        })),
-                                )
+                            d.child(
+                                div()
+                                    .flex_none()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(divider())
+                                    .child(
+                                        button("zoom-out", false)
+                                            .child(crate::ui::minus_icon(11., theme::body()))
+                                            .when(zoom_locked || self.zoom <= min_z, |d| d.opacity(0.3))
+                                            .tooltip(|_, cx| cx.new(|_| crate::Tip("Zoom out (-)".into())).into())
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                cx.stop_propagation();
+                                                this.set_zoom(this.zoom - ZOOM_STEP, cx)
+                                            })),
+                                    )
+                                    .child(button("zoom-reset", false).min_w(crate::u(56.)).justify_center().when(zoom_locked, |d| d.opacity(0.3)).child(format!("{:.0}%", self.zoom * 100.)).on_click(cx.listener(|this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.reset_zoom(cx)
+                                    })))
+                                    .child(
+                                        button("zoom-in", false)
+                                            .child(crate::ui::plus_icon(11., theme::body()))
+                                            .when(zoom_locked || self.zoom >= max_z, |d| d.opacity(0.3))
+                                            .tooltip(|_, cx| cx.new(|_| crate::Tip("Zoom in (+)".into())).into())
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                cx.stop_propagation();
+                                                this.set_zoom(this.zoom + ZOOM_STEP, cx)
+                                            })),
+                                    ),
+                            )
                         })
                         .when(!show_top_bar, |d| {
-                            d.when(!hud_fits_with_chrome, |d| {
-                                d.child(divider()).child(
+                            d.when(!hud_fits_with_chrome && !position.is_empty(), |d| {
+                                d.child(
                                     div()
-                                        .min_w(crate::u(70.))
-                                        .px(crate::u(8.))
+                                        .flex_none()
                                         .flex()
-                                        .justify_center()
-                                        .whitespace_nowrap()
-                                        .font_family(crate::fonts::mono())
-                                        .text_size(crate::u(12.))
-                                        .text_color(rgb(theme::text()))
-                                        .child(position),
+                                        .items_center()
+                                        .gap_1()
+                                        .child(divider())
+                                        .child(
+                                            div()
+                                                .min_w(crate::u(70.))
+                                                .px(crate::u(8.))
+                                                .flex()
+                                                .justify_center()
+                                                .whitespace_nowrap()
+                                                .font_family(crate::fonts::mono())
+                                                .text_size(crate::u(12.))
+                                                .text_color(rgb(theme::text()))
+                                                .child(position),
+                                        ),
                                 )
                             })
-                                .child(divider())
-                                .child({
-                                    let on = self.menu == Some(Menu::Layout);
-                                    button("layout", on)
-                                        .gap(crate::u(8.))
-                                        .child(gpui::svg().path("icons/layout.svg").flex_none().size(crate::u(16.)).text_color(rgb(if on { theme::on(theme::accent()) } else { theme::body() })))
-                                        .child("Layout")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            cx.stop_propagation();
-                                            this.toggle_menu(Menu::Layout, cx)
-                                        }))
-                                })
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(divider())
+                                    .child({
+                                        let on = self.menu == Some(Menu::Layout);
+                                        button("layout", on)
+                                            .gap(crate::u(8.))
+                                            .child(gpui::svg().path("icons/layout.svg").flex_none().size(crate::u(16.)).text_color(rgb(if on { theme::on(theme::accent()) } else { theme::body() })))
+                                            .child("Layout")
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                cx.stop_propagation();
+                                                this.toggle_menu(Menu::Layout, cx)
+                                            }))
+                                    }),
+                            )
                         })
-                        .when(!self.store.read(cx).prefs().reader_hidden_buttons.iter().any(|b| b == "ocr"), |d| {
-                            d.child(divider()).child(button("ocr-btn", self.ocr_open).child("OCR").on_click(cx.listener(|this, _, _, cx| {
-                                cx.stop_propagation();
-                                if this.ocr_open {
-                                    this.close_ocr_drawer(cx);
-                                } else {
-                                    this.run_ocr(cx);
-                                }
-                            })))
+                        .when(!compact_bar && !self.store.read(cx).prefs().reader_hidden_buttons.iter().any(|b| b == "ocr"), |d| {
+                            d.child(
+                                div()
+                                    .flex_none()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(divider())
+                                    .child(button("ocr-btn", self.ocr_open).child("OCR").on_click(cx.listener(|this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        if this.ocr_open {
+                                            this.close_ocr_drawer(cx);
+                                        } else {
+                                            this.run_ocr(cx);
+                                        }
+                                    }))),
+                            )
+                        })
+                        .when(compact_bar, |d| {
+                            let on = self.menu == Some(Menu::More);
+                            d.child(
+                                div()
+                                    .flex_none()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(divider())
+                                    .child(
+                                        button("more-btn", on)
+                                            .px(crate::u(10.))
+                                            .tooltip(|_, cx| cx.new(|_| crate::Tip("More actions".into())).into())
+                                            .child(
+                                                gpui::svg()
+                                                    .path("icons/more.svg")
+                                                    .flex_none()
+                                                    .size(crate::u(16.))
+                                                    .text_color(rgb(if on { theme::on(theme::accent()) } else { theme::body() })),
+                                            )
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                cx.stop_propagation();
+                                                this.toggle_menu(Menu::More, cx);
+                                            })),
+                                    ),
+                            )
                         })
                         .when(!show_top_bar && !is_var_d, |d| {
-                            d.child(divider())
-                                .child(button("close", false).child("Close").on_click(cx.listener(|_, _, _, cx| cx.emit(ReaderEvent::Close))))
+                            d.child(
+                                div()
+                                    .flex_none()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(divider())
+                                    .child(button("close", false).child("Close").on_click(cx.listener(|_, _, _, cx| cx.emit(ReaderEvent::Close)))),
+                            )
                         }),
                 )
             });
@@ -1673,12 +1980,15 @@ impl Reader {
                 let r_ocr = crate::design::resolved();
                 let show_top_clearance = (self.chrome || self.menu.is_some())
                     && matches!(r_ocr.families.reader_empty, crate::design::Variant::B | crate::design::Variant::D);
-                let top_offset = if show_top_clearance {
-                    if r_ocr.families.reader_empty == crate::design::Variant::D { 60. } else { 48. }
+                let ocr_show_rail = self.vertical_seekbar(cx)
+                    && (self.chrome || self.menu.is_some() || r_ocr.families.reader_empty == crate::design::Variant::D);
+                let right_offset = if !self.ocr_dock_left && ocr_show_rail { 72. } else { 20. };
+                let top_offset = if self.ocr_dock_left || show_top_clearance {
+                    if r_ocr.families.reader_empty == crate::design::Variant::D { 62. } else { 56. }
                 } else {
                     20.
                 };
-                let ocr_w = crate::u(390.).min((self.viewport.width - crate::u(40.)).max(crate::u(220.)));
+                let ocr_w = crate::u(390.).min((self.viewport.width - crate::u(right_offset + 20.)).max(crate::u(220.)));
                 r.child(
                     div()
                         .id("ocr-panel")
@@ -1700,11 +2010,12 @@ impl Reader {
                         )
                         .absolute()
                         .top(crate::u(top_offset))
-                        .left(crate::u(20.))
+                        .when(self.ocr_dock_left, |d| d.left(crate::u(20.)))
+                        .when(!self.ocr_dock_left, |d| d.right(crate::u(right_offset)))
                         .max_h(self.viewport.height * 0.65)
                         .p(crate::u(14.))
                         .rounded(crate::u(r_ocr.radii.card))
-                        .overflow_hidden()
+                        .overflow_y_scroll()
                         .bg(theme::with_alpha(theme::surface(), 0xF2))
                         .shadow_lg()
                         .map(|d| crate::ui::apply_overlay_rim_stateful(d, &r_ocr))
@@ -1714,13 +2025,33 @@ impl Reader {
                                 .flex()
                                 .items_center()
                                 .justify_between()
-                                .gap(crate::u(8.))
+                                .gap(crate::u(6.))
                                 .child(
                                     div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
                                         .font_family(crate::fonts::mono())
                                         .text_size(crate::u(11.))
                                         .text_color(rgb(theme::faint()))
-                                        .child(format!("OCR & DICTIONARY LOOKUP{lang_badge}")),
+                                        .child(format!("OCR & DICTIONARY{lang_badge}")),
+                                )
+                                .child(
+                                    crate::ui::icon_button_compact(
+                                        "ocr-dock-toggle",
+                                        "icons/swap.svg",
+                                        crate::ui::ButtonTone::Ghost,
+                                        crate::ui::ControlState::Normal,
+                                    )
+                                    .tooltip({
+                                        let tip: SharedString = if self.ocr_dock_left { "Dock right" } else { "Dock left" }.into();
+                                        move |_, cx| cx.new(|_| crate::Tip(tip.clone())).into()
+                                    })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.ocr_dock_left = !this.ocr_dock_left;
+                                        cx.notify();
+                                    })),
                                 )
                                 .child(
                                     div()
@@ -1773,6 +2104,18 @@ impl Reader {
                                         cx.notify();
                                     })),
                                 )
+                                .when(self.ocr_loading, |d| {
+                                    d.child(
+                                        crate::ui::action_button_compact("ocr-cancel", "Cancel", crate::ui::ButtonTone::Secondary).on_click(
+                                            cx.listener(|this, _, _, cx| {
+                                                cx.stop_propagation();
+                                                this.cancel_ocr();
+                                                this.ocr_err = "OCR canceled.".into();
+                                                cx.notify();
+                                            }),
+                                        ),
+                                    )
+                                })
                                 .when(has_crop, |d| {
                                     d.child(
                                         crate::ui::action_button_compact("ocr-clear-crop", "Full page", crate::ui::ButtonTone::Secondary).on_click(
@@ -1860,31 +2203,43 @@ impl Reader {
                         .occlude()
                         .absolute()
                         .inset_0()
-                        .bg(gpui::rgba(0x000000AA))
-                        .flex()
-                        .items_center()
-                        .justify_center()
+                        .bg(theme::scrim(0xB8))
+                        .overflow_y_scroll()
                         .child(
-                            crate::ui::apply_surface_rim(
-                                div()
-                                    .w(crate::u(380.))
-                                    .max_w(gpui::relative(0.92))
-                                    .p(crate::u(20.))
-                                    .rounded(crate::u(r.radii.card))
-                                    .bg(rgb(theme::surface())),
-                                &r,
-                                r.radii.card,
-                            )
+                            div()
+                                .w_full()
+                                .min_h_full()
+                                .p(crate::u(20.))
                                 .flex()
-                                .flex_col()
-                                .gap(crate::u(12.))
+                                .items_center()
+                                .justify_center()
                                 .child(
-                                    div()
-                                        .text_size(crate::u(15.))
-                                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                                        .text_color(rgb(theme::text()))
-                                        .child("Encrypted archive"),
-                                )
+                                    crate::ui::apply_surface_rim(
+                                        div()
+                                            .w(crate::u(380.))
+                                            .max_w(gpui::relative(0.92))
+                                            .p(crate::u(20.))
+                                            .rounded(crate::u(r.radii.card))
+                                            .bg(rgb(theme::surface())),
+                                        &r,
+                                        r.radii.card,
+                                    )
+                                        .flex()
+                                        .flex_col()
+                                        .gap(crate::u(12.))
+                                        .child(crate::ui::modal_header(
+                                            "Encrypted archive",
+                                            "cbz-pw-x",
+                                            cx.listener(|this, _, window, cx| {
+                                                this.pw_archive = None;
+                                                this.pw_pending_save = None;
+                                                this.pw_for_next = false;
+                                                this.pw_error.clear();
+                                                this.pw_input.update(cx, |t, cx| t.clear(cx));
+                                                window.focus(&this.focus, cx);
+                                                cx.notify();
+                                            }),
+                                        ))
                                 .child(
                                     div()
                                         .text_size(crate::u(12.5))
@@ -1948,6 +2303,7 @@ impl Reader {
                                         ),
                                 ),
                         ),
+                    ),
                 )
             })
     }

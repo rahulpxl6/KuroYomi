@@ -77,6 +77,9 @@ pub struct Reader {
     /// On-device Windows Media OCR & Yomitan lookup drawer.
     pub(in crate::reader) ocr_open: bool,
     pub(in crate::reader) ocr_loading: bool,
+    pub(in crate::reader) ocr_gen: u64,
+    pub(in crate::reader) ocr_cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
+    pub(in crate::reader) ocr_dock_left: bool,
     pub(in crate::reader) ocr_text: String,
     pub(in crate::reader) ocr_err: String,
     pub(in crate::reader) ocr_warning: String,
@@ -91,6 +94,7 @@ pub struct Reader {
     pub(in crate::reader) ocr_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     pub(in crate::reader) top_bar_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     pub(in crate::reader) bar_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    pub(in crate::reader) transition_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     pub(in crate::reader) scrubber_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     pub(in crate::reader) filmstrip_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// Lazy downscaled mini page thumbnails for the filmstrip (`filmstrip_key` -> decoded `Picture`).
@@ -192,8 +196,9 @@ pub struct Reader {
     pub(in crate::reader) zoom_gen: u64,
     /// Why the browser didn't open, until the next chapter.
     pub(in crate::reader) notice: Option<SharedString>,
-    /// The toolbar's right edge when last drawn.
+    /// The toolbar's right edge and height when last drawn.
     pub(in crate::reader) bar_right: Rc<Cell<f32>>,
+    pub(in crate::reader) bar_height: Rc<Cell<f32>>,
     pub(in crate::reader) segments: Vec<Segment>,
     /// Chapter URLs already marked read (or confirmed read) in this session so
     /// Vertical mode's render pass doesn't call `store.update` at 60 Hz.
@@ -352,6 +357,9 @@ impl Reader {
             cancel_gen: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             ocr_open: false,
             ocr_loading: false,
+            ocr_gen: 0,
+            ocr_cancel: None,
+            ocr_dock_left: true,
             ocr_text: String::new(),
             ocr_err: String::new(),
             ocr_warning: String::new(),
@@ -366,6 +374,7 @@ impl Reader {
             ocr_bounds: Rc::default(),
             top_bar_bounds: Rc::default(),
             bar_bounds: Rc::default(),
+            transition_bounds: Rc::default(),
             scrubber_bounds: Rc::default(),
             filmstrip_bounds: Rc::default(),
             filmstrip_thumbs: HashMap::new(),
@@ -431,6 +440,7 @@ impl Reader {
             chapter_error: false,
             notice: None,
             bar_right: Rc::default(),
+            bar_height: Rc::default(),
             focus,
             chrome: false,
             chrome_hover: false,

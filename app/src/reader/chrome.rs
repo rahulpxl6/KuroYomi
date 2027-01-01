@@ -155,8 +155,24 @@ impl Reader {
                 Some(if is_v_mode { active_frac.clamp(0.06, 0.90) } else { (if flip { 1. - active_frac } else { active_frac }).clamp(0.06, 0.90) })
             };
             let show_tip_fs = n > 1 && self.menu.is_none() && self.filmstrip_open && matches!(re_var, crate::design::Variant::C | crate::design::Variant::D);
-            let l = div().absolute().font_family(crate::fonts::mono()).text_size(crate::u(12.)).text_color(rgb(theme::text())).bg(rgb(theme::surface())).px_1().rounded(crate::u(crate::design::resolved().radii.badge)).whitespace_nowrap().child(text);
-            if vertical { l.right(crate::u(if show_tip_fs { 92. } else { 30. })).top(at_frac(active_frac)).mt(crate::u(-9.)) } else { l.bottom(crate::u(22.)).left(relative(label_left.unwrap_or(0.5))).ml(crate::u(-16.)) }
+            let l = div()
+                .absolute()
+                .font_family(crate::fonts::mono())
+                .text_size(crate::u(12.))
+                .text_color(rgb(theme::text()))
+                .bg(rgb(theme::surface()))
+                .border_1()
+                .border_color(crate::ui::control_border_color(&crate::design::resolved()))
+                .px_1()
+                .rounded(crate::u(crate::design::resolved().radii.badge))
+                .whitespace_nowrap()
+                .shadow_md()
+                .child(text);
+            if vertical {
+                l.right(crate::u(if show_tip_fs { 112. } else { 32. })).top(at_frac(active_frac)).mt(crate::u(-9.))
+            } else {
+                l.bottom(crate::u(26.)).left(relative(label_left.unwrap_or(0.5))).ml(crate::u(-18.))
+            }
         });
 
         // Listening on the whole window keeps a drag going when the pointer leaves the bar.
@@ -496,7 +512,7 @@ impl Reader {
             })
             .bg(bar_bg)
             .when(!docked_bar, |d| crate::ui::apply_overlay_rim_stateful(d, &r))
-            .when(!docked_bar && !vertical, |d| d.max_w(max_strip_w).overflow_hidden())
+            .when(!docked_bar && !vertical, |d| d.max_w(max_strip_w))
             .when(!vertical && !docked_bar && !is_var_d, |d| {
                 d.child(
                     div()
@@ -746,16 +762,62 @@ impl Reader {
                 option(SharedString::from(format!("cw-{label}")), label, self.column_w == val).on_click(cx.listener(move |this, _, window, cx| this.set_column_w(val, window, cx)))
             }))
         });
-        let bg_opts = options().children(READER_BGS.map(|(val, label)| {
-            option(SharedString::from(format!("rbg-{label}")), label, self.bg_mode == val).on_click(cx.listener(move |this, _, _, cx| this.set_bg_mode(val, cx)))
+        let bg_opts = div().flex().flex_wrap().w_full().gap(crate::u(4.)).children(READER_BGS.map(|(val, label)| {
+            let swatch_hex = match val {
+                "black" => 0x000000u32,
+                "dark" => 0x1F1F22u32,
+                "white" => 0xFFFFFFu32,
+                "paper" => 0xF4ECD8u32,
+                "auto" => self.auto_bg.unwrap_or_else(theme::accent),
+                _ => theme::bg(),
+            };
+            choice(SharedString::from(format!("rbg-{label}")), self.bg_mode == val)
+                .h(crate::u(28.))
+                .px(crate::u(8.))
+                .gap(crate::u(5.))
+                .child(
+                    div()
+                        .flex_none()
+                        .size(crate::u(9.))
+                        .rounded_full()
+                        .bg(rgb(swatch_hex))
+                        .border_1()
+                        .border_color(theme::with_alpha(theme::text(), 0x44)),
+                )
+                .child(label)
+                .on_click(cx.listener(move |this, _, _, cx| this.set_bg_mode(val, cx)))
         }));
-        let bright_now = prefs.reader_brightness;
-        let brightness = options().children(BRIGHTNESS_LEVELS.map(|(val, label)| {
-            option(SharedString::from(format!("rb-{label}")), label, bright_now == val).on_click(cx.listener(move |this, _, _, cx| {
-                this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_brightness = val));
-                cx.notify();
-            }))
-        }));
+        let bright_now = if prefs.reader_brightness == 0 { 100 } else { prefs.reader_brightness.clamp(45, 100) };
+        let store_br = self.store.clone();
+        let brightness = div()
+            .flex()
+            .items_center()
+            .gap(crate::u(8.))
+            .child(crate::ui::range_slider(
+                "reader-menu-bright-slider",
+                bright_now as f32,
+                45.,
+                100.,
+                5.,
+                156.,
+                move |next, _, cx| {
+                    let pct = next.round().clamp(45., 100.) as u32;
+                    let stored = if pct >= 100 { 0 } else { pct };
+                    store_br.update(cx, |s, cx| {
+                        if s.prefs().reader_brightness != stored {
+                            s.edit_prefs(cx, |p| p.reader_brightness = stored);
+                        }
+                    });
+                },
+            ))
+            .child(
+                div()
+                    .w(crate::u(38.))
+                    .font_family(crate::fonts::mono())
+                    .text_size(crate::u(11.5))
+                    .text_color(rgb(theme::body()))
+                    .child(format!("{bright_now}%")),
+            );
         let tint_now = prefs.reader_tint.clone();
         let tints = options().children(READER_TINTS.map(|(val, label)| {
             option(SharedString::from(format!("rt-{label}")), label, tint_now == val).on_click(cx.listener(move |this, _, window, cx| this.set_tint(val, window, cx)))
@@ -849,10 +911,36 @@ impl Reader {
             }))
         });
         let warm_opts = (tint_now == "warm").then(|| {
-            let eff = if self.warm_strength == 0 { 28 } else { self.warm_strength };
-            options().children([(18u32, "Light"), (28, "Soft"), (40, "Medium"), (52, "Strong")].map(|(v, lbl)| {
-                option(SharedString::from(format!("ws-{v}")), lbl, eff == v).on_click(cx.listener(move |this, _, _, cx| this.set_warm_strength(v, cx)))
-            }))
+            let eff = if self.warm_strength == 0 { 28 } else { self.warm_strength.clamp(10, 60) };
+            let ent = cx.entity().downgrade();
+            div()
+                .flex()
+                .items_center()
+                .gap(crate::u(8.))
+                .child(crate::ui::range_slider(
+                    "reader-menu-warm-slider",
+                    eff as f32,
+                    10.,
+                    60.,
+                    2.,
+                    156.,
+                    move |next, _, cx| {
+                        let v = next.round().clamp(10., 60.) as u32;
+                        let _ = ent.update(cx, |this, cx| {
+                            if this.warm_strength != v {
+                                this.set_warm_strength(v, cx);
+                            }
+                        });
+                    },
+                ))
+                .child(
+                    div()
+                        .w(crate::u(38.))
+                        .font_family(crate::fonts::mono())
+                        .text_size(crate::u(11.5))
+                        .text_color(rgb(theme::body()))
+                        .child(format!("{eff}%")),
+                )
         });
         let zones_now = prefs.reader_tap_zones.clone();
         let v_zones_now = prefs.reader_vertical_tap_zones.clone();
@@ -943,7 +1031,13 @@ impl Reader {
         let per_series_on = self.per_series;
         let content: Vec<AnyElement> = match tab {
             1 => vec![
-                row("Background", "", bg_opts).into_any_element(),
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(crate::u(6.))
+                    .child("Background")
+                    .child(bg_opts)
+                    .into_any_element(),
                 row(if per_series_on { "Brightness (Global)" } else { "Brightness" }, "", brightness).into_any_element(),
                 row(if per_series_on { "Color filter (Global)" } else { "Color filter" }, "", tints).into_any_element(),
             ]
@@ -1019,7 +1113,7 @@ impl Reader {
         let is_var_d_rail = re_var == crate::design::Variant::D && show_rail;
         let panel = panel("layout-menu")
             .bg(theme::with_alpha(theme::surface(), 0xEE))
-            .w(crate::u(410.))
+            .w(crate::u(426.))
             .max_w((self.viewport.width - crate::u(if show_rail { 88. } else { 44. })).max(crate::u(220.)))
             .max_h(self.viewport.height * 0.65)
             .overflow_y_scroll()
@@ -1035,10 +1129,12 @@ impl Reader {
             .child(div().h(px(1.)).bg(rgb(theme::rule())))
             .children(content);
         // Track `layout_bounds` on the outer non-scrolling container so scrolling content never shrinks hit testing.
+        let bar_h_extra = ((self.bar_height.get() / crate::zoom().max(0.5)) - 44.).max(0.);
+        let layout_bottom = (if re_var == crate::design::Variant::B { 96. } else { 84. }) + bar_h_extra;
         div()
             .absolute()
             .right(crate::u(if is_var_d_rail { 68. } else if show_rail { 72. } else if re_var == crate::design::Variant::D { 16. } else { 28. }))
-            .bottom(crate::u(if re_var == crate::design::Variant::B { 96. } else { 84. }))
+            .bottom(crate::u(layout_bottom))
             .child(
                 div()
                     .relative()

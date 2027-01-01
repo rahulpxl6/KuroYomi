@@ -100,9 +100,17 @@ impl Reader {
         self.schedule_zoom_sharpen(cx);
     }
 
-    pub(super) fn reset_ocr(&mut self, cx: &mut Context<Self>) {
-        self.ocr_open = false;
+    pub(super) fn cancel_ocr(&mut self) {
+        self.ocr_gen = self.ocr_gen.wrapping_add(1);
+        if let Some(flag) = self.ocr_cancel.take() {
+            flag.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
         self.ocr_loading = false;
+    }
+
+    pub(super) fn reset_ocr(&mut self, cx: &mut Context<Self>) {
+        self.cancel_ocr();
+        self.ocr_open = false;
         self.ocr_text.clear();
         self.ocr_err.clear();
         self.ocr_warning.clear();
@@ -115,6 +123,7 @@ impl Reader {
     }
 
     pub(super) fn close_ocr_drawer(&mut self, cx: &mut Context<Self>) {
+        self.cancel_ocr();
         self.ocr_open = false;
         self.ocr_selecting = false;
         self.ocr_drag = None;
@@ -147,6 +156,10 @@ impl Reader {
     }
 
     pub(super) fn run_ocr(&mut self, cx: &mut Context<Self>) {
+        self.cancel_ocr();
+        let ocr_gen = self.ocr_gen;
+        let cancel_flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.ocr_cancel = Some(cancel_flag.clone());
         self.ocr_open = true;
         self.ocr_loading = true;
         self.ocr_selecting = false;
@@ -160,6 +173,7 @@ impl Reader {
         let page_ix = self.page;
         let Some(page) = self.pages.get(page_ix).cloned() else {
             self.ocr_loading = false;
+            self.ocr_cancel = None;
             self.ocr_err = "Page not loaded yet.".into();
             return cx.notify();
         };
@@ -178,8 +192,9 @@ impl Reader {
                 Ok(b) => b,
                 Err(e) => {
                     let _ = this.update(cx, |this, cx| {
-                        if this.generation == generation && this.page == page_ix {
+                        if this.ocr_gen == ocr_gen && this.generation == generation && this.page == page_ix {
                             this.ocr_loading = false;
+                            this.ocr_cancel = None;
                             this.ocr_err = format!("Couldn't read page bytes: {e}");
                             cx.notify();
                         }
@@ -187,8 +202,14 @@ impl Reader {
                     return;
                 }
             };
+            if cancel_flag.load(std::sync::atomic::Ordering::Relaxed) {
+                return;
+            }
             let tall = images::is_tall_estimate(raw.len(), known_dims);
             let res = images::run_job(images::Priority::PanelOcr, cancel, tall, move || {
+                if cancel_flag.load(std::sync::atomic::Ordering::Relaxed) {
+                    return Err("Canceled.".into());
+                }
                 let res = crate::ocr::recognize_bytes_region(&raw, &lang, crop);
                 if let Err(e) = &res
                     && let Some(inner) = e.strip_prefix("Decode image failed: ")
@@ -200,10 +221,11 @@ impl Reader {
             })
             .await;
             let _ = this.update(cx, |this, cx| {
-                if this.generation != generation || this.page != page_ix {
+                if this.ocr_gen != ocr_gen || this.generation != generation || this.page != page_ix {
                     return;
                 }
                 this.ocr_loading = false;
+                this.ocr_cancel = None;
                 match res {
                     Ok(out) => {
                         this.ocr_used_lang = out.used_lang;

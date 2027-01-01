@@ -521,7 +521,7 @@ impl Render for MangaView {
                 self.hidden = self.groups.iter().map(|(g, _)| g).filter(|g| !shown.contains(g.as_str())).cloned().collect();
                 list
             };
-            if self.local {
+            if self.local && self.source.id != crate::local::SOURCE_ID {
                 visible.retain(|c| self.is_ch_downloaded(c));
             }
             let eff_status = self.store.read(cx).effective_status(&self.source.id, self.url(), self.manga["status"].as_i64());

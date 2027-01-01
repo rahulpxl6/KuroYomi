@@ -29,7 +29,6 @@ pub const PAGE_GAPS: [(u32, &str); 4] = [(0, "None"), (8, "Small"), (16, "Medium
 pub const READER_BGS: [(&str, &str); 6] = [("", "Theme"), ("black", "Black"), ("dark", "Dark"), ("white", "White"), ("paper", "Paper"), ("auto", "Auto")];
 pub const READER_SCALES: [(&str, &str); 4] = [("", "Screen"), ("width", "Width"), ("height", "Height"), ("original", "100%")];
 pub const COLUMN_WIDTHS: [(u32, &str); 5] = [(700, "700"), (0, "900"), (1100, "1100"), (1400, "1400"), (9999, "Full")];
-pub const BRIGHTNESS_LEVELS: [(u32, &str); 4] = [(0, "100%"), (85, "85%"), (70, "70%"), (55, "55%")];
 pub const READER_TINTS: [(&str, &str); 4] = [("", "None"), ("warm", "Warm"), ("grayscale", "Gray"), ("invert", "Invert")];
 pub const TAP_ZONES: [(&str, &str); 3] = [("", "Standard"), ("kindle", "Kindle"), ("none", "Off")];
 pub const AUTO_SCROLL_SPEEDS: [(u32, &str); 4] = [(35, "Slow"), (0, "Normal"), (110, "Fast"), (170, "Faster")];
@@ -83,6 +82,7 @@ pub(super) enum Menu {
     Chapters,
     Layout,
     Keys,
+    More,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
