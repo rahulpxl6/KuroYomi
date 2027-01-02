@@ -189,28 +189,82 @@ pub(super) fn backup_manga_with_override(
 }
 
 fn push_backup_preferences(body: &mut Msg, p: &Prefs) {
+    // Only non-secret, machine-independent UI/reader/library preferences belong in `.tachibk`.
     let entries = [
         pref_str("kuroyomi.theme", &p.theme),
         pref_str("kuroyomi.accent", &p.accent),
         pref_bool("kuroyomi.pure_black", p.pure_black),
         pref_bool("kuroyomi.adaptive_accent", p.adaptive_accent),
+        pref_bool("kuroyomi.hide_cover_hero", p.hide_cover_hero),
         pref_bool("kuroyomi.vertical_reader", p.vertical_reader),
+        pref_bool("kuroyomi.auto_webtoon", p.auto_webtoon),
         pref_bool("kuroyomi.right_to_left", p.right_to_left),
         pref_bool("kuroyomi.double_page", p.double_page),
         pref_bool("kuroyomi.shift_pages", p.shift_pages),
         pref_int("kuroyomi.page_gap", p.page_gap as i64),
         pref_bool("kuroyomi.chapters_oldest_first", p.chapters_oldest_first),
+        pref_bool("kuroyomi.chapter_numbers", p.chapter_numbers),
+        pref_bool("kuroyomi.show_excluded_updates", p.show_excluded_updates),
+        pref_bool("kuroyomi.mark_duplicates_read", p.mark_duplicates_read),
         pref_str("kuroyomi.reader_bg", &p.reader_bg),
         pref_str("kuroyomi.reader_scale", &p.reader_scale),
         pref_int("kuroyomi.reader_column_w", p.reader_column_w as i64),
         pref_str("kuroyomi.reader_page_layout", &p.reader_page_layout),
+        pref_bool("kuroyomi.reader_hud", p.reader_hud),
+        pref_int("kuroyomi.reader_brightness", p.reader_brightness as i64),
+        pref_str("kuroyomi.reader_tint", &p.reader_tint),
+        pref_int("kuroyomi.reader_warm_strength", p.reader_warm_strength as i64),
+        pref_bool("kuroyomi.reader_crop_borders", p.reader_crop_borders),
+        pref_bool("kuroyomi.reader_split_wide", p.reader_split_wide),
+        pref_bool("kuroyomi.reader_rotate_wide", p.reader_rotate_wide),
+        pref_bool("kuroyomi.reader_keep_zoom", p.reader_keep_zoom),
+        pref_str("kuroyomi.reader_zoom_start", &p.reader_zoom_start),
+        pref_int("kuroyomi.reader_preload", p.reader_preload as i64),
+        pref_int("kuroyomi.reader_mark_read_pct", p.reader_mark_read_pct as i64),
+        pref_int("kuroyomi.reader_side_padding", p.reader_side_padding as i64),
+        pref_bool("kuroyomi.reader_disable_vertical_zoom", p.reader_disable_vertical_zoom),
+        pref_bool("kuroyomi.reader_smart_scale", p.reader_smart_scale),
+        pref_bool("kuroyomi.reader_invert_double", p.reader_invert_double),
+        pref_int("kuroyomi.reader_center_margin", p.reader_center_margin as i64),
+        pref_str("kuroyomi.reader_tap_zones", &p.reader_tap_zones),
+        pref_str("kuroyomi.reader_vertical_tap_zones", &p.reader_vertical_tap_zones),
+        pref_bool("kuroyomi.reader_tap_invert", p.reader_tap_invert),
+        pref_bool("kuroyomi.reader_tap_smaller", p.reader_tap_smaller),
+        pref_bool("kuroyomi.reader_show_tap_zones", p.reader_show_tap_zones),
+        pref_bool("kuroyomi.reader_always_transition", p.reader_always_transition),
+        pref_bool("kuroyomi.reader_force_horizontal_seekbar", p.reader_force_horizontal_seekbar),
+        pref_int("kuroyomi.auto_scroll_speed", p.auto_scroll_speed as i64),
         pref_str("kuroyomi.library_display", &p.library_display),
+        pref_str("kuroyomi.library_card_size", &p.library_card_size),
+        pref_str("kuroyomi.library_count_mode", &p.library_count_mode),
+        pref_str("kuroyomi.library_filter", &p.library_filter),
         pref_str("kuroyomi.library_sort", &p.library_sort),
         pref_bool("kuroyomi.library_reversed", p.library_reversed),
         pref_bool("kuroyomi.category_tabs", p.category_tabs),
+        pref_bool("kuroyomi.show_empty_categories", p.show_empty_categories),
         pref_bool("kuroyomi.show_source_badge", p.show_source_badge),
+        pref_bool("kuroyomi.hide_unread_badge", p.hide_unread_badge),
+        pref_bool("kuroyomi.download_badge", p.download_badge),
+        pref_bool("kuroyomi.show_lang_badge", p.show_lang_badge),
+        pref_bool("kuroyomi.show_status_badge", p.show_status_badge),
+        pref_str("kuroyomi.scanlator_display", &p.scanlator_display),
+        pref_str("kuroyomi.updates_view", &p.updates_view),
+        pref_bool("kuroyomi.history_list", p.history_list),
+        pref_bool("kuroyomi.history_panorama", p.history_panorama),
+        pref_bool("kuroyomi.card_glow_off", p.card_glow_off),
+        pref_str("kuroyomi.card_glow_source", &p.card_glow_source),
+        pref_str("kuroyomi.card_glow_mode", &p.card_glow_mode),
+        pref_int("kuroyomi.card_glow_intensity", p.card_glow_intensity as i64),
+        pref_bool("kuroyomi.relative_timestamps", p.relative_timestamps),
+        pref_bool("kuroyomi.absolute_timestamps", p.absolute_timestamps),
         pref_str("kuroyomi.date_format", &p.date_format),
         pref_str("kuroyomi.time_format", &p.time_format),
+        pref_str("kuroyomi.app_icon_mode", &p.app_icon_mode),
+        pref_str("kuroyomi.app_icon_shape", &p.app_icon_shape),
+        pref_str("kuroyomi.app_icon_glyph", &p.app_icon_glyph),
+        pref_bool("kuroyomi.app_icon_fixed_accent", p.app_icon_fixed_accent),
+        pref_str("kuroyomi.design_spec_json", &p.design_spec_json),
+        pref_str("kuroyomi.custom_themes_json", &p.custom_themes_json),
     ];
     for entry in entries {
         body.push(B_PREFERENCES, &entry);
@@ -225,25 +279,104 @@ fn apply_backup_preferences(p: &mut Prefs, prefs: &[(String, PrefVal)]) -> bool 
             ("kuroyomi.accent", PrefVal::Str(v)) => { p.accent = v.clone(); changed = true; }
             ("kuroyomi.pure_black", PrefVal::Bool(v)) => { p.pure_black = *v; changed = true; }
             ("kuroyomi.adaptive_accent", PrefVal::Bool(v)) => { p.adaptive_accent = *v; changed = true; }
+            ("kuroyomi.hide_cover_hero", PrefVal::Bool(v)) => { p.hide_cover_hero = *v; changed = true; }
             ("kuroyomi.vertical_reader", PrefVal::Bool(v)) => { p.vertical_reader = *v; changed = true; }
+            ("kuroyomi.auto_webtoon", PrefVal::Bool(v)) => { p.auto_webtoon = *v; changed = true; }
             ("kuroyomi.right_to_left", PrefVal::Bool(v)) => { p.right_to_left = *v; changed = true; }
             ("kuroyomi.double_page", PrefVal::Bool(v)) => { p.double_page = *v; changed = true; }
             ("kuroyomi.shift_pages", PrefVal::Bool(v)) => { p.shift_pages = *v; changed = true; }
             ("kuroyomi.page_gap", PrefVal::Int(v)) => { p.page_gap = (*v).clamp(0, u32::MAX as i64) as u32; changed = true; }
             ("kuroyomi.chapters_oldest_first", PrefVal::Bool(v)) => { p.chapters_oldest_first = *v; changed = true; }
+            ("kuroyomi.chapter_numbers", PrefVal::Bool(v)) => { p.chapter_numbers = *v; changed = true; }
+            ("kuroyomi.show_excluded_updates", PrefVal::Bool(v)) => { p.show_excluded_updates = *v; changed = true; }
+            ("kuroyomi.mark_duplicates_read", PrefVal::Bool(v)) => { p.mark_duplicates_read = *v; changed = true; }
             ("kuroyomi.reader_bg", PrefVal::Str(v)) => { p.reader_bg = v.clone(); changed = true; }
             ("kuroyomi.reader_scale", PrefVal::Str(v)) => { p.reader_scale = v.clone(); changed = true; }
             ("kuroyomi.reader_column_w", PrefVal::Int(v)) => { p.reader_column_w = (*v).clamp(0, u32::MAX as i64) as u32; changed = true; }
             ("kuroyomi.reader_page_layout", PrefVal::Str(v)) => { p.reader_page_layout = v.clone(); changed = true; }
+            ("kuroyomi.reader_hud", PrefVal::Bool(v)) => { p.reader_hud = *v; changed = true; }
+            ("kuroyomi.reader_brightness", PrefVal::Int(v)) => { p.reader_brightness = (*v).clamp(0, u32::MAX as i64) as u32; changed = true; }
+            ("kuroyomi.reader_tint", PrefVal::Str(v)) => { p.reader_tint = v.clone(); changed = true; }
+            ("kuroyomi.reader_warm_strength", PrefVal::Int(v)) => { p.reader_warm_strength = (*v).clamp(0, u32::MAX as i64) as u32; changed = true; }
+            ("kuroyomi.reader_crop_borders", PrefVal::Bool(v)) => { p.reader_crop_borders = *v; changed = true; }
+            ("kuroyomi.reader_split_wide", PrefVal::Bool(v)) => { p.reader_split_wide = *v; changed = true; }
+            ("kuroyomi.reader_rotate_wide", PrefVal::Bool(v)) => { p.reader_rotate_wide = *v; changed = true; }
+            ("kuroyomi.reader_keep_zoom", PrefVal::Bool(v)) => { p.reader_keep_zoom = *v; changed = true; }
+            ("kuroyomi.reader_zoom_start", PrefVal::Str(v)) => { p.reader_zoom_start = v.clone(); changed = true; }
+            ("kuroyomi.reader_preload", PrefVal::Int(v)) => { p.reader_preload = (*v).clamp(0, u32::MAX as i64) as u32; changed = true; }
+            ("kuroyomi.reader_mark_read_pct", PrefVal::Int(v)) => { p.reader_mark_read_pct = (*v).clamp(0, u32::MAX as i64) as u32; changed = true; }
+            ("kuroyomi.reader_side_padding", PrefVal::Int(v)) => { p.reader_side_padding = (*v).clamp(0, u32::MAX as i64) as u32; changed = true; }
+            ("kuroyomi.reader_disable_vertical_zoom", PrefVal::Bool(v)) => { p.reader_disable_vertical_zoom = *v; changed = true; }
+            ("kuroyomi.reader_smart_scale", PrefVal::Bool(v)) => { p.reader_smart_scale = *v; changed = true; }
+            ("kuroyomi.reader_invert_double", PrefVal::Bool(v)) => { p.reader_invert_double = *v; changed = true; }
+            ("kuroyomi.reader_center_margin", PrefVal::Int(v)) => { p.reader_center_margin = (*v).clamp(0, u32::MAX as i64) as u32; changed = true; }
+            ("kuroyomi.reader_tap_zones", PrefVal::Str(v)) => { p.reader_tap_zones = v.clone(); changed = true; }
+            ("kuroyomi.reader_vertical_tap_zones", PrefVal::Str(v)) => { p.reader_vertical_tap_zones = v.clone(); changed = true; }
+            ("kuroyomi.reader_tap_invert", PrefVal::Bool(v)) => { p.reader_tap_invert = *v; changed = true; }
+            ("kuroyomi.reader_tap_smaller", PrefVal::Bool(v)) => { p.reader_tap_smaller = *v; changed = true; }
+            ("kuroyomi.reader_show_tap_zones", PrefVal::Bool(v)) => { p.reader_show_tap_zones = *v; changed = true; }
+            ("kuroyomi.reader_always_transition", PrefVal::Bool(v)) => { p.reader_always_transition = *v; changed = true; }
+            ("kuroyomi.reader_force_horizontal_seekbar", PrefVal::Bool(v)) => { p.reader_force_horizontal_seekbar = *v; changed = true; }
+            ("kuroyomi.auto_scroll_speed", PrefVal::Int(v)) => { p.auto_scroll_speed = (*v).clamp(0, u32::MAX as i64) as u32; changed = true; }
             ("kuroyomi.library_display", PrefVal::Str(v)) => { p.library_display = v.clone(); changed = true; }
+            ("kuroyomi.library_card_size", PrefVal::Str(v)) => { p.library_card_size = v.clone(); changed = true; }
+            ("kuroyomi.library_count_mode", PrefVal::Str(v)) => { p.library_count_mode = v.clone(); changed = true; }
+            ("kuroyomi.library_filter", PrefVal::Str(v)) => { p.library_filter = v.clone(); changed = true; }
             ("kuroyomi.library_sort", PrefVal::Str(v)) => { p.library_sort = v.clone(); changed = true; }
             ("kuroyomi.library_reversed", PrefVal::Bool(v)) => { p.library_reversed = *v; changed = true; }
             ("kuroyomi.category_tabs", PrefVal::Bool(v)) => { p.category_tabs = *v; changed = true; }
+            ("kuroyomi.show_empty_categories", PrefVal::Bool(v)) => { p.show_empty_categories = *v; changed = true; }
             ("kuroyomi.show_source_badge", PrefVal::Bool(v)) => { p.show_source_badge = *v; changed = true; }
+            ("kuroyomi.hide_unread_badge", PrefVal::Bool(v)) => { p.hide_unread_badge = *v; changed = true; }
+            ("kuroyomi.download_badge", PrefVal::Bool(v)) => { p.download_badge = *v; changed = true; }
+            ("kuroyomi.show_lang_badge", PrefVal::Bool(v)) => { p.show_lang_badge = *v; changed = true; }
+            ("kuroyomi.show_status_badge", PrefVal::Bool(v)) => { p.show_status_badge = *v; changed = true; }
+            ("kuroyomi.scanlator_display", PrefVal::Str(v)) => { p.scanlator_display = v.clone(); changed = true; }
+            ("kuroyomi.updates_view", PrefVal::Str(v)) => { p.updates_view = v.clone(); changed = true; }
+            ("kuroyomi.history_list", PrefVal::Bool(v)) => { p.history_list = *v; changed = true; }
+            ("kuroyomi.history_panorama", PrefVal::Bool(v)) => { p.history_panorama = *v; changed = true; }
+            ("kuroyomi.card_glow_off", PrefVal::Bool(v)) => { p.card_glow_off = *v; changed = true; }
+            ("kuroyomi.card_glow_source", PrefVal::Str(v)) => { p.card_glow_source = v.clone(); changed = true; }
+            ("kuroyomi.card_glow_mode", PrefVal::Str(v)) => { p.card_glow_mode = v.clone(); changed = true; }
+            ("kuroyomi.card_glow_intensity", PrefVal::Int(v)) => { p.card_glow_intensity = (*v).clamp(0, 45) as u8; changed = true; }
+            ("kuroyomi.relative_timestamps", PrefVal::Bool(v)) => { p.relative_timestamps = *v; changed = true; }
+            ("kuroyomi.absolute_timestamps", PrefVal::Bool(v)) => { p.absolute_timestamps = *v; changed = true; }
             ("kuroyomi.date_format", PrefVal::Str(v)) => { p.date_format = v.clone(); changed = true; }
             ("kuroyomi.time_format", PrefVal::Str(v)) => { p.time_format = v.clone(); changed = true; }
+            ("kuroyomi.app_icon_mode", PrefVal::Str(v)) => { p.app_icon_mode = v.clone(); changed = true; }
+            ("kuroyomi.app_icon_shape", PrefVal::Str(v)) => { p.app_icon_shape = v.clone(); changed = true; }
+            ("kuroyomi.app_icon_glyph", PrefVal::Str(v)) => { p.app_icon_glyph = v.clone(); changed = true; }
+            ("kuroyomi.app_icon_fixed_accent", PrefVal::Bool(v)) => { p.app_icon_fixed_accent = *v; changed = true; }
+            ("kuroyomi.design_spec_json", PrefVal::Str(v)) => {
+                if v.trim().is_empty() {
+                    p.design_spec_json.clear();
+                    changed = true;
+                } else if let Ok((mut spec, _)) = crate::design::validate_import_json(v) {
+                    spec.version = crate::design::SCHEMA_VERSION;
+                    spec.overrides.radius_scale = crate::design::normalize_radius_scale(spec.overrides.radius_scale);
+                    spec.preset_id = crate::design::sanitize_preset_id(&spec.preset_id);
+                    p.design_spec_json = if spec == crate::design::DesignSpec::default() {
+                        String::new()
+                    } else {
+                        crate::design::to_json(&spec)
+                    };
+                    changed = true;
+                }
+            }
+            ("kuroyomi.custom_themes_json", PrefVal::Str(v)) => {
+                if v.trim().is_empty() {
+                    p.custom_themes_json.clear();
+                    changed = true;
+                } else if crate::theme::validate_custom_themes_json(v).is_ok() {
+                    p.custom_themes_json = v.clone();
+                    changed = true;
+                }
+            }
             _ => {}
         }
+    }
+    if changed {
+        p.clamp_ranges();
     }
     changed
 }

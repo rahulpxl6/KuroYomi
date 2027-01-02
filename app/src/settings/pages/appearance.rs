@@ -1380,9 +1380,10 @@ impl Settings {
                     180.,
                     move |next, _, cx| {
                         let pct = next.round().clamp(5., 45.) as u8;
+                        let stored = if pct == 16 { 0 } else { pct };
                         store_sl.update(cx, |s, cx| {
-                            if s.prefs().card_glow_intensity != pct {
-                                s.edit_prefs(cx, |p| p.card_glow_intensity = if pct == 16 { 0 } else { pct });
+                            if s.prefs().card_glow_intensity != stored {
+                                s.edit_prefs(cx, |p| p.card_glow_intensity = stored);
                             }
                         });
                     },
@@ -1404,12 +1405,15 @@ impl Settings {
         }
 
         let zoom_pct = (crate::zoom() * 100.).round().clamp(70., 200.);
+        let zoom_not_default = (zoom_pct - 100.).abs() > 0.5;
         let store_zm = self.store.clone();
+        let store_zr = self.store.clone();
         let ui_zoom_row = row(
             "UI zoom",
             "Scale interface text, spacing, and icons globally (same as Ctrl + / Ctrl −).",
             div()
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .gap(u(10.))
                 .child(ui::range_slider(
@@ -1435,7 +1439,17 @@ impl Settings {
                         .text_size(u(12.))
                         .text_color(rgb(theme::body()))
                         .child(format!("{}%", zoom_pct.round() as u32)),
-                ),
+                )
+                .when(zoom_not_default, |d| {
+                    d.child(
+                        ui::action_button_compact("app-ui-zoom-reset", "Reset 100%", ButtonTone::Ghost)
+                            .on_click(move |_, _, cx| {
+                                crate::app::set_zoom(1.0);
+                                store_zr.update(cx, |s, cx| s.set_zoom(1.0, cx));
+                                cx.refresh_windows();
+                            }),
+                    )
+                }),
         );
 
         vec![
@@ -1447,7 +1461,7 @@ impl Settings {
             ])),
             section("Layout & styling", "Customize presets, surfaces, and live UI styles without restarting.", many(vec![
                 self.tracked_row(schema::ids::APP_DESIGN_STUDIO, design_card),
-                ui_zoom_row,
+                self.tracked_row(schema::ids::APP_UI_ZOOM, ui_zoom_row),
             ])),
             section("Card glow", "Ambient 125° inner wash on Continue Reading and card grids (mirrored in Library Display Menu).", many(glow_rows)),
             section("KuroYomi Logo Studio", "Mix 12 HD icon designs with 24 Japanese kanji marks — updates sidebar, About, App Lock, and taskbar live.", many(vec![

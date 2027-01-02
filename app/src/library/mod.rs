@@ -2446,7 +2446,10 @@ impl Library {
                                     seg_item(SharedString::from(format!("cstyle-{k}")), lbl, eff_style == k)
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             if this.display == Display::List { return; }
-                                            this.cards.card_style = k.into();
+                                            let r_cs = crate::design::resolved();
+                                            let (framed, _, scrim) = cards::effective_card_style(&crate::store::CardOptions::default(), &r_cs);
+                                            let ds_default = if scrim { "scrim" } else if framed { "framed" } else { "flat" };
+                                            this.cards.card_style = if k == ds_default { String::new() } else { k.into() };
                                             this.save_view(cx);
                                         }))
                                         .into_any_element()
@@ -2711,7 +2714,28 @@ impl Library {
                                 separate,
                                 None,
                                 Box::new(cx.listener(move |this, _, _, cx| {
-                                    this.store.update(cx, |s, cx| s.edit_view(cx, |p| p.library_options.separate_views = !separate));
+                                    let enabling = !separate;
+                                    let target_cat = this.dynamic_cat.map(|dc| -dc).or(this.category);
+                                    let snapshot = crate::store::CategoryView {
+                                        sort: this.sort.key().into(),
+                                        reversed: this.reversed,
+                                        display: this.display.key().into(),
+                                        size: this.card_size.key().into(),
+                                        cards: this.cards.clone(),
+                                        filter: this.filter_key(),
+                                        filter_or: this.filter_or,
+                                        tracker_statuses: this.tracker_statuses.clone(),
+                                    };
+                                    this.store.update(cx, |s, cx| {
+                                        s.edit_view(cx, |p| {
+                                            p.library_options.separate_views = enabling;
+                                            if enabling && let Some(cid) = target_cat {
+                                                // Seed new per-category view from the active view so nothing jumps unexpectedly.
+                                                p.library_options.categories.entry(cid).or_insert(snapshot);
+                                            }
+                                        });
+                                    });
+                                    this.restore_view(cx);
                                     cx.notify();
                                 })),
                             )),
@@ -2721,8 +2745,10 @@ impl Library {
                             .text_size(u(10.5))
                             .line_height(u(14.))
                             .text_color(rgb(theme::faint()))
-                            .child(if separate {
+                            .child(if separate && self.view_id.is_some() {
                                 "Changes auto-save for this category only."
+                            } else if separate {
+                                "Viewing All — changes here set the default for categories without overrides."
                             } else {
                                 "Changes auto-save for your entire Library."
                             }),
@@ -2862,6 +2888,7 @@ impl Library {
                         .text_color(rgb(if changed > 0 { theme::danger_text() } else { theme::faint() }))
                         .cursor_pointer()
                         .hover(|s| s.text_color(rgb(if changed > 0 { theme::danger() } else { theme::muted() })))
+                        .tooltip(|_, cx| cx.new(|_| crate::Tip("Resets this view's layout & options and shared Library badge, glow, and shelf toggles.".into())).into())
                         .child("Reset")
                         .on_click(cx.listener(|this, _, _, cx| this.reset_display_options(cx))),
                 ),

@@ -151,20 +151,47 @@ impl Settings {
                     )
             };
 
+            let clear_busy = self.storage_clear_task.is_some() || self.clearing_cookies;
+            let covers_clearing = self.clearing_bucket == Some(storage::StorageBucket::Covers);
             let covers_btn = ui::action_button_compact(
                 "diag-covers-clear",
-                if self.covers_cleared { "Cleared" } else { "Clear" },
+                if covers_clearing {
+                    "Clearing…"
+                } else if self.covers_cleared {
+                    "Cleared"
+                } else {
+                    "Clear"
+                },
                 ButtonTone::Secondary,
             )
-            .on_click(cx.listener(|this, _, _, cx| this.clear_covers(Some("Cleared cached covers."), cx)))
+            .when(clear_busy, |b| b.opacity(0.55))
+            .on_click(cx.listener(|this, _, _, cx| {
+                if this.storage_clear_task.is_some() || this.clearing_cookies {
+                    return;
+                }
+                this.clear_covers(Some("Cleared cached covers."), cx);
+            }))
             .into_any_element();
 
+            let pages_clearing = self.clearing_bucket == Some(storage::StorageBucket::Pages);
             let pages_btn = ui::action_button_compact(
                 "diag-pages-clear",
-                if self.pages_cleared { "Cleared" } else { "Clear" },
+                if pages_clearing {
+                    "Clearing…"
+                } else if self.pages_cleared {
+                    "Cleared"
+                } else {
+                    "Clear"
+                },
                 ButtonTone::Secondary,
             )
-            .on_click(cx.listener(|this, _, _, cx| this.clear_pages(Some("Cleared cached reader pages."), cx)))
+            .when(clear_busy, |b| b.opacity(0.55))
+            .on_click(cx.listener(|this, _, _, cx| {
+                if this.storage_clear_task.is_some() || this.clearing_cookies {
+                    return;
+                }
+                this.clear_pages(Some("Cleared cached reader pages."), cx);
+            }))
             .into_any_element();
 
             let dl_armed = armed_bucket == Some(storage::StorageBucket::Downloads);
@@ -470,6 +497,10 @@ impl Settings {
             ),
         );
 
+        let backup_busy = self.backup_task.is_some()
+            || self.restore_undo_task.is_some()
+            || self.webdav_task.is_some()
+            || self.gdrive_task.is_some();
         let backup = div()
             .w_full()
             .py(u(14.))
@@ -479,7 +510,7 @@ impl Settings {
             .gap(u(12.))
             .when(show_settings_row_tiles(&crate::design::resolved()), |d| d.child(tile("icons/archive.svg", 16.)))
             .child(
-                label("Manual backup", "Mihon .tachibk or versioned KuroYomi JSON (excludes secrets). Import auto-detects both.")
+                label("Manual backup", "Mihon .tachibk or versioned KuroYomi JSON (excludes secrets). Import auto-detects both and saves a safety copy first.")
                     .when(!self.backup_note.is_empty(), |d| d.child(note_line(&self.backup_note))),
             )
             .child(
@@ -487,9 +518,28 @@ impl Settings {
                     .flex()
                     .flex_wrap()
                     .gap(u(6.))
-                    .child(ui::action_button_compact("backup-export", "Export .tachibk", ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| this.export_backup(cx))))
-                    .child(ui::action_button_compact("backup-export-json", "Export JSON", ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| this.export_backup_json(cx))))
-                    .child(ui::action_button_compact("backup-import", "Import", ButtonTone::Primary).on_click(cx.listener(|this, _, _, cx| this.import_backup(cx)))),
+                    .child(
+                        ui::action_button_compact("backup-export", if self.backup_task.is_some() { "Busy…" } else { "Export .tachibk" }, ButtonTone::Secondary)
+                            .when(self.backup_task.is_some() || self.restore_undo_task.is_some(), |b| b.opacity(0.55))
+                            .on_click(cx.listener(|this, _, _, cx| this.export_backup(cx))),
+                    )
+                    .child(
+                        ui::action_button_compact("backup-export-json", if self.backup_task.is_some() { "Busy…" } else { "Export JSON" }, ButtonTone::Secondary)
+                            .when(self.backup_task.is_some() || self.restore_undo_task.is_some(), |b| b.opacity(0.55))
+                            .on_click(cx.listener(|this, _, _, cx| this.export_backup_json(cx))),
+                    )
+                    .child(
+                        ui::action_button_compact("backup-import", if backup_busy { "Busy…" } else { "Import" }, ButtonTone::Primary)
+                            .when(backup_busy, |b| b.opacity(0.55))
+                            .on_click(cx.listener(|this, _, _, cx| this.import_backup(cx))),
+                    )
+                    .when(self.pre_restore_backup.as_ref().is_some_and(|(_, origin)| *origin == RestoreOrigin::Local), |d| {
+                        d.child(
+                            ui::action_button_compact("backup-restore-undo", if backup_busy { "Busy…" } else { "Undo restore" }, ButtonTone::Secondary)
+                                .when(backup_busy, |b| b.opacity(0.55))
+                                .on_click(cx.listener(|this, _, _, cx| this.undo_last_restore(cx))),
+                        )
+                    }),
             );
 
         let (bk_h, bk_keep, bk_last, bk_custom) = (
@@ -539,28 +589,36 @@ impl Settings {
                             })
                             .collect(),
                     ))
-                    .child(ui::action_button_compact("abk-now", "Backup now", ButtonTone::Primary).on_click(cx.listener(|this, _, _, cx| {
-                        let (snap, dir, keep) = this.store.read(cx).prepare_auto_backup_snapshot();
-                        this.auto_backup_note = "Saving backup…".into();
-                        cx.notify();
-                        this.abk_task = Some(cx.spawn(async move |this, cx| {
-                            let res = cx.background_executor().spawn(async move {
-                                let (bytes, _) = snap.build_tachibk()?;
-                                crate::store::Store::write_auto_backup(bytes, dir, keep)
-                            }).await;
-                            let _ = this.update(cx, |this, cx| {
-                                this.abk_task = None;
-                                match res {
-                                    Ok(p) => {
-                                        this.store.update(cx, |s, cx| s.edit_prefs(cx, |pr| pr.last_auto_backup = crate::store::now_ms()));
-                                        this.auto_backup_note = format!("Saved {}", p.display());
-                                    }
-                                    Err(e) => this.auto_backup_note = e,
+                    .child({
+                        let abk_busy = self.abk_task.is_some();
+                        ui::action_button_compact("abk-now", if abk_busy { "Saving…" } else { "Backup now" }, ButtonTone::Primary)
+                            .when(abk_busy, |b| b.opacity(0.55))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if this.abk_task.is_some() {
+                                    return;
                                 }
+                                let (snap, dir, keep) = this.store.read(cx).prepare_auto_backup_snapshot();
+                                this.auto_backup_note = "Saving backup…".into();
                                 cx.notify();
-                            });
-                        }));
-                    }))),
+                                this.abk_task = Some(cx.spawn(async move |this, cx| {
+                                    let res = cx.background_executor().spawn(async move {
+                                        let (bytes, _) = snap.build_tachibk()?;
+                                        crate::store::Store::write_auto_backup(bytes, dir, keep)
+                                    }).await;
+                                    let _ = this.update(cx, |this, cx| {
+                                        this.abk_task = None;
+                                        match res {
+                                            Ok(p) => {
+                                                this.store.update(cx, |s, cx| s.edit_prefs(cx, |pr| pr.last_auto_backup = crate::store::now_ms()));
+                                                this.auto_backup_note = format!("Saved {}", p.display());
+                                            }
+                                            Err(e) => this.auto_backup_note = e,
+                                        }
+                                        cx.notify();
+                                    });
+                                }));
+                            }))
+                    }),
             ))
             .child(row(
                 "Backup folder",
@@ -634,8 +692,8 @@ impl Settings {
                     .flex_wrap()
                     .items_center()
                     .gap(u(8.))
-                    .child(ui::action_button_compact("wd-upload", if self.webdav_task.is_some() { "Busy…" } else { "Upload backup" }, ButtonTone::Primary).on_click(cx.listener(|this, _, _, cx| {
-                        if this.webdav_task.is_some() || this.gdrive_task.is_some() || this.restore_undo_task.is_some() {
+                    .child(ui::action_button_compact("wd-upload", if backup_busy { "Busy…" } else { "Upload backup" }, ButtonTone::Primary).when(backup_busy, |b| b.opacity(0.55)).on_click(cx.listener(|this, _, _, cx| {
+                        if this.backup_task.is_some() || this.webdav_task.is_some() || this.gdrive_task.is_some() || this.restore_undo_task.is_some() {
                             return;
                         }
                         this.flush_pending_inputs(cx);
@@ -697,7 +755,7 @@ impl Settings {
                     })))
                     .child({
                         let armed = self.confirm_maint == Some("wd-restore");
-                        let busy = self.webdav_task.is_some() || self.gdrive_task.is_some() || self.restore_undo_task.is_some();
+                        let busy = backup_busy;
                         ui::action_button_compact(
                             "wd-restore",
                             if busy {
@@ -709,8 +767,9 @@ impl Settings {
                             },
                             if armed && !busy { ButtonTone::DangerSolid } else { ButtonTone::Secondary },
                         )
+                        .when(busy, |b| b.opacity(0.55))
                         .on_click(cx.listener(|this, _, _, cx| {
-                            if this.webdav_task.is_some() || this.gdrive_task.is_some() || this.restore_undo_task.is_some() {
+                            if this.backup_task.is_some() || this.webdav_task.is_some() || this.gdrive_task.is_some() || this.restore_undo_task.is_some() {
                                 return;
                             }
                             if this.confirm_maint != Some("wd-restore") {
@@ -765,7 +824,7 @@ impl Settings {
                                                             });
                                                         }
                                                     });
-                                                    this.pre_restore_backup = Some((saved_path, false));
+                                                    this.pre_restore_backup = Some((saved_path, RestoreOrigin::WebDav));
                                                     this.webdav_note = format!("Restored {n} series ({fmt}) from WebDAV. Safety backup saved: {fname}.");
                                                     true
                                                 }
@@ -792,9 +851,10 @@ impl Settings {
                             }));
                         }))
                     })
-                    .when(self.pre_restore_backup.as_ref().is_some_and(|(_, gd)| !*gd), |d| {
+                    .when(self.pre_restore_backup.as_ref().is_some_and(|(_, origin)| *origin == RestoreOrigin::WebDav), |d| {
                         d.child(
-                            ui::action_button_compact("wd-restore-undo", "Undo restore", ButtonTone::Secondary)
+                            ui::action_button_compact("wd-restore-undo", if backup_busy { "Busy…" } else { "Undo restore" }, ButtonTone::Secondary)
+                                .when(backup_busy, |b| b.opacity(0.55))
                                 .on_click(cx.listener(|this, _, _, cx| this.undo_last_restore(cx))),
                         )
                     })
@@ -839,8 +899,8 @@ impl Settings {
                         }))
                     })
                     .child(ui::action_button_compact("gd-oauth-help", "Get token", ButtonTone::Secondary).on_click(|_, _, cx| cx.open_url(crate::gdrive::OAUTH_HELP_URL)))
-                    .child(ui::action_button_compact("gd-upload", if self.gdrive_task.is_some() { "Busy…" } else { "Upload" }, ButtonTone::Primary).on_click(cx.listener(|this, _, _, cx| {
-                        if this.gdrive_task.is_some() || this.webdav_task.is_some() || this.restore_undo_task.is_some() {
+                    .child(ui::action_button_compact("gd-upload", if backup_busy { "Busy…" } else { "Upload" }, ButtonTone::Primary).when(backup_busy, |b| b.opacity(0.55)).on_click(cx.listener(|this, _, _, cx| {
+                        if this.backup_task.is_some() || this.gdrive_task.is_some() || this.webdav_task.is_some() || this.restore_undo_task.is_some() {
                             return;
                         }
                         this.flush_pending_inputs(cx);
@@ -862,7 +922,7 @@ impl Settings {
                     })))
                     .child({
                         let armed = self.confirm_maint == Some("gd-restore");
-                        let busy = self.gdrive_task.is_some() || self.webdav_task.is_some() || self.restore_undo_task.is_some();
+                        let busy = backup_busy;
                         ui::action_button_compact(
                             "gd-restore",
                             if busy {
@@ -874,8 +934,9 @@ impl Settings {
                             },
                             if armed && !busy { ButtonTone::DangerSolid } else { ButtonTone::Secondary },
                         )
+                        .when(busy, |b| b.opacity(0.55))
                         .on_click(cx.listener(|this, _, _, cx| {
-                            if this.gdrive_task.is_some() || this.webdav_task.is_some() || this.restore_undo_task.is_some() {
+                            if this.backup_task.is_some() || this.gdrive_task.is_some() || this.webdav_task.is_some() || this.restore_undo_task.is_some() {
                                 return;
                             }
                             if this.confirm_maint != Some("gd-restore") {
@@ -910,7 +971,7 @@ impl Settings {
                                                 .to_string();
                                             match this.store.update(cx, |s, cx| s.restore(b, cx)) {
                                                 Ok(n) => {
-                                                    this.pre_restore_backup = Some((saved_path, true));
+                                                    this.pre_restore_backup = Some((saved_path, RestoreOrigin::GoogleDrive));
                                                     this.gdrive_note = format!("Restored {n} series from Google Drive. Safety backup saved: {fname}.");
                                                     true
                                                 }
@@ -933,9 +994,10 @@ impl Settings {
                             }));
                         }))
                     })
-                    .when(self.pre_restore_backup.as_ref().is_some_and(|(_, gd)| *gd), |d| {
+                    .when(self.pre_restore_backup.as_ref().is_some_and(|(_, origin)| *origin == RestoreOrigin::GoogleDrive), |d| {
                         d.child(
-                            ui::action_button_compact("gd-restore-undo", "Undo restore", ButtonTone::Secondary)
+                            ui::action_button_compact("gd-restore-undo", if backup_busy { "Busy…" } else { "Undo restore" }, ButtonTone::Secondary)
+                                .when(backup_busy, |b| b.opacity(0.55))
                                 .on_click(cx.listener(|this, _, _, cx| this.undo_last_restore(cx))),
                         )
                     }),
@@ -960,12 +1022,20 @@ impl Settings {
                         div()
                             .flex()
                             .gap(u(6.))
-                            .child(ui::action_button_compact("maint-export-csv", "Export CSV", ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
-                                this.export_library_list(false, cx);
-                            })))
-                            .child(ui::action_button_compact("maint-export-md", "Export Markdown", ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
-                                this.export_library_list(true, cx);
-                            }))),
+                            .child(
+                                ui::action_button_compact("maint-export-csv", if self.export_task.is_some() { "Exporting…" } else { "Export CSV" }, ButtonTone::Secondary)
+                                    .when(self.export_task.is_some(), |b| b.opacity(0.55))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.export_library_list(false, cx);
+                                    })),
+                            )
+                            .child(
+                                ui::action_button_compact("maint-export-md", if self.export_task.is_some() { "Exporting…" } else { "Export Markdown" }, ButtonTone::Secondary)
+                                    .when(self.export_task.is_some(), |b| b.opacity(0.55))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.export_library_list(true, cx);
+                                    })),
+                            ),
                     ),
             )
             .when(!self.export_note.is_empty(), |d| d.child(note_line(&self.export_note)));

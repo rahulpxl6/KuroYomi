@@ -13,12 +13,14 @@ pub(crate) mod ids {
     pub(crate) const APP_ACCENT: &str = "app-accent";
     pub(crate) const APP_CUSTOM_THEME: &str = "app-custom-theme";
     pub(crate) const APP_DESIGN_STUDIO: &str = "app-design-studio";
+    pub(crate) const APP_UI_ZOOM: &str = "app-ui-zoom";
     pub(crate) const APP_DESIGN_PRESETS: &str = "app-design-presets";
     pub(crate) const APP_DESIGN_EDGE: &str = "app-design-edge";
     pub(crate) const APP_DESIGN_FAMILIES: &str = "app-design-families";
     pub(crate) const APP_DESIGN_OVERRIDES: &str = "app-design-overrides";
     pub(crate) const APP_DESIGN_TITLEBAR: &str = "app-design-titlebar";
     pub(crate) const APP_DESIGN_COMING_SOON: &str = "app-design-coming-soon";
+    pub(crate) const APP_DESIGN_ADVANCED: &str = "app-design-advanced";
     pub(crate) const APP_LOGO_STYLE: &str = "app-logo-style";
     pub(crate) const APP_LOGO_GLYPH: &str = "app-logo-glyph";
     pub(crate) const APP_LOGO_MODE: &str = "app-logo-mode";
@@ -316,19 +318,25 @@ pub(crate) const SETTINGS_SCHEMA: &[SettingEntry] = &[
     SettingEntry { id: "app-pure-black", anchor: ids::APP_PURE_BLACK, page: SettingsPage::Appearance, section: "Theme & colors", title: "Pure black dark mode", keywords: "amoled oled true black overlay", condition: SettingCondition::Always },
     SettingEntry { id: "app-accent", anchor: ids::APP_ACCENT, page: SettingsPage::Appearance, section: "Theme & colors", title: "Accent color", keywords: "highlight preset swatch color", condition: SettingCondition::Always },
     SettingEntry { id: "app-custom-theme", anchor: ids::APP_CUSTOM_THEME, page: SettingsPage::Appearance, section: "Theme & colors", title: "Custom theme creator", keywords: "json import export colors hex", condition: SettingCondition::Always },
-    SettingEntry { id: "app-design-studio", anchor: ids::APP_DESIGN_STUDIO, page: SettingsPage::Appearance, section: "Design Studio", title: "Design Studio", keywords: "customize layout studio live preview variants 22 families json import export copy paste conflict reset", condition: SettingCondition::Always },
+    SettingEntry { id: "app-design-studio", anchor: ids::APP_DESIGN_STUDIO, page: SettingsPage::Appearance, section: "Layout & styling", title: "Design Studio", keywords: "customize layout studio live preview variants 22 component styles json import export copy paste conflict reset", condition: SettingCondition::Always },
+    SettingEntry { id: "app-ui-zoom", anchor: ids::APP_UI_ZOOM, page: SettingsPage::Appearance, section: "Layout & styling", title: "UI zoom", keywords: "zoom scale size font scaling dpi 100% reset ctrl plus minus", condition: SettingCondition::Always },
     SettingEntry { id: "app-design-presets", anchor: ids::APP_DESIGN_PRESETS, page: SettingsPage::Appearance, section: "Design Studio", title: "Design presets", keywords: "preset presets builtin custom save duplicate rename delete kuroyomi default crisp editorial soft pill compact power elevated calm stealth minimal", condition: SettingCondition::Always },
     SettingEntry { id: "app-design-edge", anchor: ids::APP_DESIGN_EDGE, page: SettingsPage::Appearance, section: "Design Studio", title: "Edge & surface style", keywords: "pure tinted wash neutral hairline solid fill elevated dot soft glow rim top specular border reset", condition: SettingCondition::Always },
-    SettingEntry { id: "app-design-families", anchor: ids::APP_DESIGN_FAMILIES, page: SettingsPage::Appearance, section: "Design Studio", title: "Controls & surfaces", keywords: "tokens palette chrome sidebar headers buttons toggles navigation controls segmented tabs inputs cards updates series panel rows settings bulk undo modals drawers menus stats reader empty filters extensions trackers app lock variant customize reset", condition: SettingCondition::Always },
+    SettingEntry { id: "app-design-fam-foundation", anchor: ids::APP_DESIGN_FAMILIES, page: SettingsPage::Appearance, section: "Design Studio", title: "Controls & surfaces — Foundations & Chrome", keywords: "tokens spacing radii chrome titlebar sidebar headers section labels", condition: SettingCondition::Always },
+    SettingEntry { id: "app-design-fam-controls", anchor: ids::APP_DESIGN_FAMILIES, page: SettingsPage::Appearance, section: "Design Studio", title: "Controls & surfaces — Core Controls", keywords: "buttons toggles switches checkboxes nav controls segmented tabs inputs search palette command", condition: SettingCondition::Always },
+    SettingEntry { id: "app-design-fam-surfaces", anchor: ids::APP_DESIGN_FAMILIES, page: SettingsPage::Appearance, section: "Design Studio", title: "Controls & surfaces — Cards, Rows & Screens", keywords: "cards library updates series panel hero rows chapters settings card", condition: SettingCondition::Always },
+    SettingEntry { id: "app-design-fam-overlays", anchor: ids::APP_DESIGN_FAMILIES, page: SettingsPage::Appearance, section: "Design Studio", title: "Controls & surfaces — Overlays, Stats & Reader", keywords: "bulk undo toast modals drawers menus stats statistics heatmap reader empty", condition: SettingCondition::Always },
+    SettingEntry { id: "app-design-fam-domain", anchor: ids::APP_DESIGN_FAMILIES, page: SettingsPage::Appearance, section: "Design Studio", title: "Controls & surfaces — Filters, Ext, Track & Lock", keywords: "filters genre chips extensions repos trackers applock lock screen", condition: SettingCondition::Always },
     SettingEntry { id: "app-design-overrides", anchor: ids::APP_DESIGN_OVERRIDES, page: SettingsPage::Appearance, section: "Design Studio", title: "Fine-tune layout & shapes", keywords: "radius scale square corner hero cta crisp pill badge shape sidebar counter density compact comfortable spacious stealth privacy filter summary genre strikethrough exclude filmstrip page strip dial picker reset", condition: SettingCondition::Always },
     SettingEntry { id: "app-design-titlebar", anchor: ids::APP_DESIGN_TITLEBAR, page: SettingsPage::Appearance, section: "Design Studio", title: "Titlebar customization", keywords: "titlebar header layout left only center path breadcrumb logo kanji hide show option", condition: SettingCondition::Always },
     SettingEntry { id: "app-design-coming-soon", anchor: ids::APP_DESIGN_COMING_SOON, page: SettingsPage::Appearance, section: "Design Studio", title: "Upcoming styles", keywords: "grayscale text smoothing cleartype subpixel anti-aliasing aa oled dark coming soon planned", condition: SettingCondition::Always },
+    SettingEntry { id: "app-design-advanced", anchor: ids::APP_DESIGN_ADVANCED, page: SettingsPage::Appearance, section: "Design Studio", title: "Share or import style code", keywords: "advanced style code json share copy paste clipboard import export", condition: SettingCondition::Always },
     SettingEntry { id: "app-logo-style", anchor: ids::APP_LOGO_STYLE, page: SettingsPage::Appearance, section: "KuroYomi Logo Studio", title: "KuroYomi Logo Studio — design style", keywords: "app icon logo gen brush neon panel eclipse glass hanko cyber peel violet bloom signature rim obsidian flat manga glyph transparent", condition: SettingCondition::Always },
     SettingEntry { id: "app-logo-glyph", anchor: ids::APP_LOGO_GLYPH, page: SettingsPage::Appearance, section: "KuroYomi Logo Studio", title: "KuroYomi Logo Studio — kanji mark", keywords: "kanji mark glyph surprise random icon", condition: SettingCondition::Always },
     SettingEntry { id: "app-logo-mode", anchor: ids::APP_LOGO_MODE, page: SettingsPage::Appearance, section: "KuroYomi Logo Studio", title: "Icon surface", keywords: "transparent glyph auto framed obsidian true black crisp pearl light dark amoled taskbar titlebar", condition: SettingCondition::Always },
     SettingEntry { id: "app-logo-color", anchor: ids::APP_LOGO_COLOR, page: SettingsPage::Appearance, section: "KuroYomi Logo Studio", title: "Icon accent color", keywords: "signature violet follow app accent logo", condition: SettingCondition::Always },
     SettingEntry { id: "app-cover-backdrop", anchor: ids::APP_COVER_BACKDROP, page: SettingsPage::Appearance, section: "Series page & navigation", title: "Cover backdrop", keywords: "series page hero blur banner hide", condition: SettingCondition::Always },
-    SettingEntry { id: "app-card-glow", anchor: ids::APP_CARD_GLOW, page: SettingsPage::Appearance, section: "Card glow", title: "Card glow & color diffusion", keywords: "glow wash inner ambient cover color accent intensity hover continue reading hybrid", condition: SettingCondition::Always },
+    SettingEntry { id: "app-card-glow", anchor: ids::APP_CARD_GLOW, page: SettingsPage::Appearance, section: "Card glow", title: "Card glow & color diffusion", keywords: "glow wash inner ambient cover color accent intensity hover trigger continue reading hybrid display menu", condition: SettingCondition::Always },
     SettingEntry { id: "app-adaptive-accent", anchor: ids::APP_ADAPTIVE_ACCENT, page: SettingsPage::Appearance, section: "Series page & navigation", title: "Cover-adaptive accent", keywords: "dynamic color tint series", condition: SettingCondition::Always },
     SettingEntry { id: "app-sidebar-items", anchor: ids::APP_SIDEBAR_ITEMS, page: SettingsPage::Appearance, section: "Series page & navigation", title: "Sidebar navigation items", keywords: "hide updates feed history rail", condition: SettingCondition::Always },
     SettingEntry { id: "app-rel-ts", anchor: ids::APP_REL_TS, page: SettingsPage::Appearance, section: "Dates & timestamps", title: "Relative timestamps", keywords: "ago relative date", condition: SettingCondition::Always },
@@ -338,7 +346,7 @@ pub(crate) const SETTINGS_SCHEMA: &[SettingEntry] = &[
 
     // Library
     SettingEntry { id: "lib-start-on", anchor: ids::LIB_START_ON, page: SettingsPage::Library, section: "Display & startup", title: "Open KuroYomi on", keywords: "startup page library updates history category", condition: SettingCondition::Always },
-    SettingEntry { id: "lib-count-mode", anchor: ids::LIB_COUNT_MODE, page: SettingsPage::Library, section: "Display & startup", title: "Library badge count", keywords: "new chapters total unread count mode badge", condition: SettingCondition::Always },
+    SettingEntry { id: "lib-count-mode", anchor: ids::LIB_COUNT_MODE, page: SettingsPage::Library, section: "Display & startup", title: "Library badge count", keywords: "new chapters total unread count mode badge display menu", condition: SettingCondition::Always },
     SettingEntry { id: "lib-empty-cats", anchor: ids::LIB_EMPTY_CATS, page: SettingsPage::Library, section: "Display & startup", title: "Show empty categories", keywords: "hide show filter search tabs", condition: SettingCondition::Always },
     SettingEntry { id: "lib-tag-sort", anchor: ids::LIB_TAG_SORT, page: SettingsPage::Library, section: "Display & startup", title: "Tag priority sorting", keywords: "tags genres sort library", condition: SettingCondition::Always },
     SettingEntry { id: "lib-src-badge", anchor: ids::LIB_SRC_BADGE, page: SettingsPage::Library, section: "Display & startup", title: "Source badges", keywords: "circular icon cover", condition: SettingCondition::Always },
@@ -352,7 +360,7 @@ pub(crate) const SETTINGS_SCHEMA: &[SettingEntry] = &[
     SettingEntry { id: "lib-launch-check", anchor: ids::LIB_LAUNCH_CHECK, page: SettingsPage::Library, section: "Global update", title: "Check for updates on startup", keywords: "startup launch open check new chapters", condition: SettingCondition::Always },
     SettingEntry { id: "lib-paused-checks", anchor: ids::LIB_PAUSED_CHECKS, page: SettingsPage::Library, section: "Global update", title: "Paused sources & categories", keywords: "pause skip exclude source category chapter checks", condition: SettingCondition::Always },
     SettingEntry { id: "lib-smart-update", anchor: ids::LIB_SMART_UPDATE, page: SettingsPage::Library, section: "Global update", title: "Smart Update", keywords: "predict median skip schedule", condition: SettingCondition::Always },
-    SettingEntry { id: "lib-update-filters", anchor: ids::LIB_UPDATE_FILTERS, page: SettingsPage::Library, section: "Global update", title: "Skip during global update", keywords: "smart update filters skip completed unread not started", condition: SettingCondition::Always },
+    SettingEntry { id: "lib-update-filters", anchor: ids::LIB_UPDATE_FILTERS, page: SettingsPage::Library, section: "Global update", title: "Skip during global update", keywords: "smart update filters skip completed unread not started excluded updates show_excluded_updates", condition: SettingCondition::Always },
 
     // Reader
     SettingEntry { id: "rdr-mode", anchor: ids::RDR_MODE, page: SettingsPage::Reader, section: "Reading mode & layout", title: "Reading mode", keywords: "paged vertical continuous webtoon rtl ltr", condition: SettingCondition::Always },
@@ -404,10 +412,10 @@ pub(crate) const SETTINGS_SCHEMA: &[SettingEntry] = &[
     SettingEntry { id: "dl-auto-reading", anchor: ids::DL_AUTO_READING, page: SettingsPage::Downloads, section: "Automatic downloads", title: "Auto download while reading", keywords: "download ahead upcoming offline", condition: SettingCondition::Always },
     SettingEntry { id: "dl-folder", anchor: ids::DL_FOLDER, page: SettingsPage::Downloads, section: "Location & format", title: "Downloads folder", keywords: "path directory storage location", condition: SettingCondition::Always },
     SettingEntry { id: "dl-format", anchor: ids::DL_FORMAT, page: SettingsPage::Downloads, section: "Location & format", title: "Download format", keywords: "cbz folder archive pages", condition: SettingCondition::Always },
-    SettingEntry { id: "dl-cbz-pw", anchor: ids::DL_CBZ_PW, page: SettingsPage::Downloads, section: "Location & format", title: "CBZ archive password", keywords: "aes encryption password cbz security", condition: SettingCondition::Always },
+    SettingEntry { id: "dl-cbz-pw", anchor: ids::DL_CBZ_PW, page: SettingsPage::Downloads, section: "Location & format", title: "CBZ archive password", keywords: "aes encryption password cbz security clear saved remembered", condition: SettingCondition::Always },
     SettingEntry { id: "dl-conc-ch", anchor: ids::DL_CONC_CH, page: SettingsPage::Downloads, section: "Queue & concurrency", title: "Parallel chapter downloads", keywords: "concurrency threads 1 2 3 4", condition: SettingCondition::Always },
     SettingEntry { id: "dl-conc-src", anchor: ids::DL_CONC_SRC, page: SettingsPage::Downloads, section: "Queue & concurrency", title: "Sources downloading at once", keywords: "speed limit sources parallel concurrent cap", condition: SettingCondition::Always },
-    SettingEntry { id: "dl-conc-pg", anchor: ids::DL_CONC_PG, page: SettingsPage::Downloads, section: "Queue & concurrency", title: "Concurrent page downloads", keywords: "page threads parallel faster", condition: SettingCondition::Always },
+    SettingEntry { id: "dl-conc-pg", anchor: ids::DL_CONC_PG, page: SettingsPage::Downloads, section: "Queue & concurrency", title: "Parallel page downloads", keywords: "concurrent page threads parallel faster", condition: SettingCondition::Always },
     SettingEntry { id: "dl-page-delay", anchor: ids::DL_PAGE_DELAY, page: SettingsPage::Downloads, section: "Queue & concurrency", title: "Delay between pages", keywords: "speed throttle rate limit slow backoff ms", condition: SettingCondition::Always },
     SettingEntry { id: "dl-skip-queue", anchor: ids::DL_SKIP_QUEUE, page: SettingsPage::Downloads, section: "Queue & concurrency", title: "Skip queue on retry", keywords: "retry failed front jump queue", condition: SettingCondition::Always },
     SettingEntry { id: "dl-group-source", anchor: ids::DL_GROUP_SOURCE, page: SettingsPage::Downloads, section: "Queue & concurrency", title: "Group queue by source", keywords: "group downloads source headers", condition: SettingCondition::Always },
@@ -419,11 +427,11 @@ pub(crate) const SETTINGS_SCHEMA: &[SettingEntry] = &[
     SettingEntry { id: "dl-badge", anchor: ids::DL_BADGE, page: SettingsPage::Downloads, section: "Auto-delete & badges", title: "Download badge", keywords: "show count cover library", condition: SettingCondition::Always },
 
     // Tracking
-    SettingEntry { id: "trk-services", anchor: ids::TRK_SERVICES, page: SettingsPage::Tracking, section: "Tracking services", title: "Tracking services", keywords: "mal myanimelist anilist kitsu shikimori bangumi mangaupdates hikka mangabaka comick sign in token", condition: SettingCondition::Always },
+    SettingEntry { id: "trk-services", anchor: ids::TRK_SERVICES, page: SettingsPage::Tracking, section: "Tracking services", title: "Tracking services", keywords: "overview cross-tracker mal myanimelist anilist kitsu shikimori bangumi mangaupdates hikka mangabaka comick sign in token", condition: SettingCondition::Always },
     SettingEntry { id: "trk-auto-link", anchor: ids::TRK_AUTO_LINK, page: SettingsPage::Tracking, section: "Sync behavior", title: "Auto-link tracker on add", keywords: "prompt tracker add library", condition: SettingCondition::Always },
     SettingEntry { id: "trk-mark-read", anchor: ids::TRK_MARK_READ, page: SettingsPage::Tracking, section: "Sync behavior", title: "Update tracker when marked read", keywords: "push progress manual mark read", condition: SettingCondition::Always },
     SettingEntry { id: "trk-two-way", anchor: ids::TRK_TWO_WAY, page: SettingsPage::Tracking, section: "Sync behavior", title: "Two-way tracker sync", keywords: "sync ahead progress tracker", condition: SettingCondition::Always },
-    SettingEntry { id: "trk-self-hosted", anchor: ids::TRK_SELF_HOSTED, page: SettingsPage::Tracking, section: "Enhanced self-hosted tracking (preview)", title: "Self-hosted server (preview)", keywords: "komga kavita suwayomi enhanced tracker api key connection test", condition: SettingCondition::Always },
+    SettingEntry { id: "trk-self-hosted", anchor: ids::TRK_SELF_HOSTED, page: SettingsPage::Tracking, section: "Enhanced self-hosted tracking", title: "Self-hosted server (preview)", keywords: "komga kavita suwayomi enhanced tracker api key connection test preview", condition: SettingCondition::Always },
     SettingEntry { id: "trk-mangadex-rt", anchor: ids::TRK_MANGADEX_RT, page: SettingsPage::Tracking, section: "Source accounts", title: "MangaDex auto-renew auth", keywords: "oauth refresh token mangadex renew", condition: SettingCondition::Always },
 
     // Connections
@@ -445,13 +453,13 @@ pub(crate) const SETTINGS_SCHEMA: &[SettingEntry] = &[
     SettingEntry { id: "data-covers", anchor: ids::DATA_COVERS, page: SettingsPage::DataStorage, section: "Storage usage", title: "Cover cache", keywords: "clear covers open folder thumbnails", condition: SettingCondition::Always },
     SettingEntry { id: "data-pages", anchor: ids::DATA_PAGES, page: SettingsPage::DataStorage, section: "Storage usage", title: "Page cache", keywords: "cap limit mb gb clear", condition: SettingCondition::Always },
     SettingEntry { id: "data-manual-backup", anchor: ids::DATA_MANUAL_BACKUP, page: SettingsPage::DataStorage, section: "Backups", title: "Manual backup", keywords: "tachibk mihon json native versioned export import", condition: SettingCondition::Always },
-    SettingEntry { id: "data-auto-backup", anchor: ids::DATA_AUTO_BACKUP, page: SettingsPage::DataStorage, section: "Backups", title: "Automatic backups", keywords: "schedule daily weekly retain count folder", condition: SettingCondition::Always },
+    SettingEntry { id: "data-auto-backup", anchor: ids::DATA_AUTO_BACKUP, page: SettingsPage::DataStorage, section: "Backups", title: "Automatic backups", keywords: "schedule daily weekly retain count prune folder", condition: SettingCondition::Always },
     SettingEntry { id: "data-webdav", anchor: ids::DATA_WEBDAV, page: SettingsPage::DataStorage, section: "Cloud backups", title: "WebDAV backup", keywords: "cloud nextcloud owncloud continuous sync 15m", condition: SettingCondition::Always },
     SettingEntry { id: "data-gdrive", anchor: ids::DATA_GDRIVE, page: SettingsPage::DataStorage, section: "Cloud backups", title: "Google Drive backup", keywords: "cloud oauth token drive appdata upload restore", condition: SettingCondition::Always },
     SettingEntry { id: "data-export-list", anchor: ids::DATA_EXPORT_LIST, page: SettingsPage::DataStorage, section: "Exports", title: "Export library list", keywords: "csv markdown list export", condition: SettingCondition::Always },
 
     // Security & privacy
-    SettingEntry { id: "sec-lock", anchor: ids::SEC_LOCK, page: SettingsPage::Security, section: "App lock & Windows Hello", title: "App Lock, Privacy PIN & Windows Hello", keywords: "fingerprint biometric pin lock idle dpapi encryption hidden categories pbkdf2 unreadable secrets", condition: SettingCondition::Always },
+    SettingEntry { id: "sec-lock", anchor: ids::SEC_LOCK, page: SettingsPage::Security, section: "App lock & Windows Hello", title: "App Lock, Privacy PIN & Windows Hello", keywords: "fingerprint biometric pin lock now idle dpapi encryption hidden categories pbkdf2 unreadable secrets", condition: SettingCondition::Always },
     SettingEntry { id: "sec-hello", anchor: ids::SEC_LOCK, page: SettingsPage::Security, section: "App lock & Windows Hello", title: "Windows Hello biometric unlock", keywords: "hello fingerprint face windows biometric", condition: SettingCondition::Always },
     SettingEntry { id: "sec-incognito", anchor: ids::SEC_INCOGNITO, page: SettingsPage::Security, section: "Privacy", title: "Incognito mode", keywords: "private history tracking pause session", condition: SettingCondition::Always },
     SettingEntry { id: "sec-cbz-enc", anchor: ids::SEC_CBZ_ENC, page: SettingsPage::Security, section: "Privacy", title: "CBZ archive encryption", keywords: "aes 256 password dpapi status", condition: SettingCondition::Always },
@@ -482,6 +490,17 @@ pub(crate) const SETTINGS_SCHEMA: &[SettingEntry] = &[
     SettingEntry { id: "about-updates", anchor: ids::ABOUT_UPDATES, page: SettingsPage::About, section: "Updates", title: "Updates", keywords: "check release install version github", condition: SettingCondition::Always },
     SettingEntry { id: "about-shortcuts", anchor: ids::ABOUT_SHORTCUTS, page: SettingsPage::About, section: "Shortcuts & data", title: "Keyboard shortcuts & data", keywords: "hotkeys ctrl+k ctrl+, ctrl+/ comma shortcuts data folder", condition: SettingCondition::Always },
 ];
+
+pub(crate) fn design_group_for_entry(entry_id: &str) -> Option<crate::design::FamilyGroup> {
+    match entry_id {
+        "app-design-fam-foundation" => Some(crate::design::FamilyGroup::Foundation),
+        "app-design-fam-controls" => Some(crate::design::FamilyGroup::Controls),
+        "app-design-fam-surfaces" => Some(crate::design::FamilyGroup::Surfaces),
+        "app-design-fam-overlays" => Some(crate::design::FamilyGroup::Overlays),
+        "app-design-fam-domain" => Some(crate::design::FamilyGroup::Domain),
+        _ => None,
+    }
+}
 
 pub(crate) fn search_entries(query: &str) -> Vec<&'static SettingEntry> {
     let q = query.trim().to_lowercase();
@@ -569,12 +588,14 @@ mod tests {
             ids::APP_ACCENT => "APP_ACCENT",
             ids::APP_CUSTOM_THEME => "APP_CUSTOM_THEME",
             ids::APP_DESIGN_STUDIO => "APP_DESIGN_STUDIO",
+            ids::APP_UI_ZOOM => "APP_UI_ZOOM",
             ids::APP_DESIGN_PRESETS => "APP_DESIGN_PRESETS",
             ids::APP_DESIGN_EDGE => "APP_DESIGN_EDGE",
             ids::APP_DESIGN_FAMILIES => "APP_DESIGN_FAMILIES",
             ids::APP_DESIGN_OVERRIDES => "APP_DESIGN_OVERRIDES",
             ids::APP_DESIGN_TITLEBAR => "APP_DESIGN_TITLEBAR",
             ids::APP_DESIGN_COMING_SOON => "APP_DESIGN_COMING_SOON",
+            ids::APP_DESIGN_ADVANCED => "APP_DESIGN_ADVANCED",
             ids::APP_LOGO_STYLE => "APP_LOGO_STYLE",
             ids::APP_LOGO_GLYPH => "APP_LOGO_GLYPH",
             ids::APP_LOGO_MODE => "APP_LOGO_MODE",
@@ -850,6 +871,12 @@ mod tests {
         assert!(hits.iter().any(|e| e.anchor == ids::SEC_LOCK));
         let zoom_in = search_entries("disable zoom in");
         assert_eq!(zoom_in[0].id, "rdr-dis-zoom-in");
+        let ui_zoom = search_entries("ui zoom");
+        assert_eq!(ui_zoom[0].anchor, ids::APP_UI_ZOOM);
+        let fam_trk = search_entries("trackers");
+        assert!(fam_trk.iter().any(|e| design_group_for_entry(e.id) == Some(crate::design::FamilyGroup::Domain)));
+        let adv_ds = search_entries("style code");
+        assert!(adv_ds.iter().any(|e| e.anchor == ids::APP_DESIGN_ADVANCED));
         let aot = search_entries("aot");
         assert_eq!(aot[0].anchor, ids::DATA_STORAGE_DIAG);
         let reindex = search_entries("reindex");

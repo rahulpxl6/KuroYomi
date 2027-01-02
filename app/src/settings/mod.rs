@@ -130,6 +130,13 @@ impl PendingSecurityAction {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::settings) enum RestoreOrigin {
+    Local,
+    WebDav,
+    GoogleDrive,
+}
+
 #[derive(Default)]
 struct PendingInputs {
     sync_host: bool,
@@ -460,7 +467,7 @@ pub struct Settings {
     reauth_note: String,
     reauth_busy: bool,
     reauth_gen: u64,
-    pre_restore_backup: Option<(std::path::PathBuf, bool)>,
+    pre_restore_backup: Option<(std::path::PathBuf, RestoreOrigin)>,
     restore_undo_task: Option<Task<()>>,
     hello_status: Option<crate::security::HelloAvailability>,
     hello_note: String,
@@ -1273,19 +1280,39 @@ impl Settings {
     }
 
     fn clear_covers(&mut self, note: Option<&'static str>, cx: &mut Context<Self>) {
-        crate::covers::clear_cache();
-        crate::local::release_cached_archives(None);
-        cx.emit(SettingsEvent::ClearCovers);
-        self.covers_cleared = true;
-        if let Some(msg) = note {
-            self.disk_note = msg.into();
+        if self.storage_clear_task.is_some() || self.clearing_cookies {
+            self.disk_note = "Wait for the active storage cleanup to finish.".into();
+            return cx.notify();
+        }
+        self.clearing_bucket = Some(storage::StorageBucket::Covers);
+        if note.is_some() {
+            self.disk_note = "Clearing cached covers…".into();
         }
         self.invalidate_storage();
-        self.covers_cleared_task = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(CLEARED_RESET).await;
+        self.storage_clear_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .spawn(async move {
+                    crate::covers::clear_cache();
+                    crate::local::release_cached_archives(None);
+                })
+                .await;
             let _ = this.update(cx, |this, cx| {
-                this.covers_cleared_task = None;
-                this.covers_cleared = false;
+                this.storage_clear_task = None;
+                this.clearing_bucket = None;
+                cx.emit(SettingsEvent::ClearCovers);
+                this.covers_cleared = true;
+                if let Some(msg) = note {
+                    this.disk_note = msg.into();
+                }
+                this.invalidate_storage();
+                this.covers_cleared_task = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(CLEARED_RESET).await;
+                    let _ = this.update(cx, |this, cx| {
+                        this.covers_cleared_task = None;
+                        this.covers_cleared = false;
+                        cx.notify();
+                    });
+                }));
                 cx.notify();
             });
         }));
@@ -1293,17 +1320,37 @@ impl Settings {
     }
 
     fn clear_pages(&mut self, note: Option<&'static str>, cx: &mut Context<Self>) {
-        crate::page_cache::clear();
-        self.pages_cleared = true;
-        if let Some(msg) = note {
-            self.disk_note = msg.into();
+        if self.storage_clear_task.is_some() || self.clearing_cookies {
+            self.disk_note = "Wait for the active storage cleanup to finish.".into();
+            return cx.notify();
+        }
+        self.clearing_bucket = Some(storage::StorageBucket::Pages);
+        if note.is_some() {
+            self.disk_note = "Clearing cached reader pages…".into();
         }
         self.invalidate_storage();
-        self.pages_cleared_task = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(CLEARED_RESET).await;
+        self.storage_clear_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .spawn(async move {
+                    crate::page_cache::clear();
+                })
+                .await;
             let _ = this.update(cx, |this, cx| {
-                this.pages_cleared_task = None;
-                this.pages_cleared = false;
+                this.storage_clear_task = None;
+                this.clearing_bucket = None;
+                this.pages_cleared = true;
+                if let Some(msg) = note {
+                    this.disk_note = msg.into();
+                }
+                this.invalidate_storage();
+                this.pages_cleared_task = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(CLEARED_RESET).await;
+                    let _ = this.update(cx, |this, cx| {
+                        this.pages_cleared_task = None;
+                        this.pages_cleared = false;
+                        cx.notify();
+                    });
+                }));
                 cx.notify();
             });
         }));
@@ -1440,11 +1487,18 @@ impl Settings {
                 | schema::ids::APP_DESIGN_OVERRIDES
                 | schema::ids::APP_DESIGN_TITLEBAR
                 | schema::ids::APP_DESIGN_COMING_SOON
+                | schema::ids::APP_DESIGN_ADVANCED
         );
         if self.design_studio_open {
             self.reset_design_studio_transient(cx);
             if target == schema::ids::APP_DESIGN_COMING_SOON {
                 self.design_coming_soon_open = true;
+            } else if target == schema::ids::APP_DESIGN_ADVANCED {
+                self.design_import_open = true;
+            }
+            if let Some(grp) = schema::design_group_for_entry(entry.id) {
+                self.design_group = grp;
+                self.design_show_all = false;
             }
         }
         self.clear_confirms();
@@ -1851,6 +1905,9 @@ impl Settings {
     }
 
     fn export_backup(&mut self, cx: &mut Context<Self>) {
+        if self.backup_task.is_some() || self.restore_undo_task.is_some() {
+            return;
+        }
         let snap = self.store.read(cx).backup_snapshot();
         self.backup_note = "Preparing backup…".into();
         cx.notify();
@@ -1895,6 +1952,9 @@ impl Settings {
     }
 
     fn export_backup_json(&mut self, cx: &mut Context<Self>) {
+        if self.backup_task.is_some() || self.restore_undo_task.is_some() {
+            return;
+        }
         let snap = self.store.read(cx).backup_json_snapshot();
         self.backup_note = "Preparing JSON backup…".into();
         cx.notify();
@@ -1939,6 +1999,9 @@ impl Settings {
     }
 
     fn export_library_list(&mut self, markdown: bool, cx: &mut Context<Self>) {
+        if self.export_task.is_some() {
+            return;
+        }
         let (default_name, label) = if markdown {
             ("kuroyomi-library.md", "Markdown")
         } else {
@@ -1947,9 +2010,15 @@ impl Settings {
         let content = self.store.read(cx).format_library_export(markdown);
         let home = std::env::home_dir().unwrap_or_default();
         let rx = cx.prompt_for_new_path(&home, Some(default_name));
+        self.export_note = format!("Exporting {label}…");
+        cx.notify();
         self.export_task = Some(cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(path))) = rx.await else {
-                let _ = this.update(cx, |this, _| this.export_task = None);
+                let _ = this.update(cx, |this, cx| {
+                    this.export_task = None;
+                    this.export_note.clear();
+                    cx.notify();
+                });
                 return;
             };
             let path_bg = path.clone();
@@ -1971,34 +2040,65 @@ impl Settings {
     }
 
     fn import_backup(&mut self, cx: &mut Context<Self>) {
+        if self.backup_task.is_some()
+            || self.restore_undo_task.is_some()
+            || self.webdav_task.is_some()
+            || self.gdrive_task.is_some()
+        {
+            return;
+        }
         let rx = cx.prompt_for_paths(gpui::PathPromptOptions {
             files: true,
             directories: false,
             multiple: false,
             prompt: Some("Import".into()),
         });
+        let (pre_snap, pre_dir, _) = self.store.read(cx).prepare_auto_backup_snapshot();
+        self.backup_note = "Preparing import (safety backup will be saved first)…".into();
+        cx.notify();
         self.backup_task = Some(cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(paths))) = rx.await else {
-                let _ = this.update(cx, |this, _| this.backup_task = None);
+                let _ = this.update(cx, |this, cx| {
+                    this.backup_task = None;
+                    this.backup_note.clear();
+                    cx.notify();
+                });
                 return;
             };
             let Some(path) = paths.into_iter().next() else {
-                let _ = this.update(cx, |this, _| this.backup_task = None);
+                let _ = this.update(cx, |this, cx| {
+                    this.backup_task = None;
+                    this.backup_note.clear();
+                    cx.notify();
+                });
                 return;
             };
             let read_res = cx
                 .background_executor()
                 .spawn(async move {
-                    std::fs::read(&path).map_err(|e| format!("Couldn't open the file: {e}"))
+                    let bytes = std::fs::read(&path).map_err(|e| format!("Couldn't open the file: {e}"))?;
+                    let (pre_bytes, _) = pre_snap.build_tachibk()?;
+                    let saved_path = crate::store::Store::write_pre_restore_backup(pre_bytes, pre_dir)?;
+                    Ok::<_, String>((bytes, saved_path))
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.backup_task = None;
-                let restored = read_res.and_then(|b| this.store.update(cx, |s, cx| s.restore(b, cx)));
+                let restored = read_res.and_then(|(b, saved_path)| {
+                    this.store
+                        .update(cx, |s, cx| s.restore(b, cx))
+                        .map(|n| (n, saved_path))
+                });
                 this.backup_note = match restored {
-                    Ok(n) => {
+                    Ok((n, saved_path)) => {
+                        let fname = saved_path
+                            .file_name()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("safety backup")
+                            .to_string();
+                        this.pre_restore_backup = Some((saved_path, RestoreOrigin::Local));
                         crate::sync::run(this.store.clone(), cx);
-                        format!("Restored {n} series")
+                        format!("Restored {n} series. Safety backup saved: {fname}.")
                     }
                     Err(e) => e,
                 };
@@ -2446,14 +2546,18 @@ impl Settings {
     }
 
     pub(in crate::settings) fn undo_last_restore(&mut self, cx: &mut Context<Self>) {
-        if self.restore_undo_task.is_some() || self.webdav_task.is_some() || self.gdrive_task.is_some() {
+        if self.restore_undo_task.is_some()
+            || self.backup_task.is_some()
+            || self.webdav_task.is_some()
+            || self.gdrive_task.is_some()
+        {
             return;
         }
-        let Some((path, from_gdrive)) = self.pre_restore_backup.clone() else { return };
-        if from_gdrive {
-            self.gdrive_note = "Restoring safety backup…".into();
-        } else {
-            self.webdav_note = "Restoring safety backup…".into();
+        let Some((path, origin)) = self.pre_restore_backup.clone() else { return };
+        match origin {
+            RestoreOrigin::Local => self.backup_note = "Restoring safety backup…".into(),
+            RestoreOrigin::WebDav => self.webdav_note = "Restoring safety backup…".into(),
+            RestoreOrigin::GoogleDrive => self.gdrive_note = "Restoring safety backup…".into(),
         }
         cx.notify();
         self.restore_undo_task = Some(cx.spawn(async move |this, cx| {
@@ -2467,10 +2571,10 @@ impl Settings {
                     }
                     Err(e) => format!("Couldn't restore safety backup: {e}"),
                 };
-                if from_gdrive {
-                    this.gdrive_note = msg;
-                } else {
-                    this.webdav_note = msg;
+                match origin {
+                    RestoreOrigin::Local => this.backup_note = msg,
+                    RestoreOrigin::WebDav => this.webdav_note = msg,
+                    RestoreOrigin::GoogleDrive => this.gdrive_note = msg,
                 }
                 cx.notify();
             });

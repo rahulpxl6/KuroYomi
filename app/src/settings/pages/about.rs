@@ -175,7 +175,17 @@ impl Settings {
                                                 })
                                                 .child(ui::action_button_compact("update-download", "Release page", ButtonTone::Secondary).on_click(move |_, _, cx| cx.open_url(&u_url)))
                                         }))
-                                        .child(ui::action_button_compact("update-check", "Check now", ButtonTone::Secondary).on_click(move |_, _, cx| crate::update::check(store.clone(), true, cx))),
+                                        .child({
+                                            let installing = self.update_installing;
+                                            let store_chk = store.clone();
+                                            ui::action_button_compact("update-check", "Check now", ButtonTone::Secondary)
+                                                .when(installing, |b| b.opacity(0.55))
+                                                .on_click(move |_, _, cx| {
+                                                    if !installing {
+                                                        crate::update::check(store_chk.clone(), true, cx);
+                                                    }
+                                                })
+                                        }),
                                 ),
                         )
                         .when(!self.update_install_note.is_empty() || self.quit_task.is_some(), |d| {

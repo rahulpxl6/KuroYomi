@@ -221,41 +221,55 @@ impl Settings {
                             })
                             .collect(),
                     ))
-                    .child(ui::action_button_compact("diag-export-btn", "Export bundle", ButtonTone::Primary).on_click(cx.listener(|this, _, _, cx| {
-                        let rx = cx.prompt_for_new_path(&std::env::home_dir().unwrap_or_default(), Some("kuroyomi-diagnostics.zip"));
-                        let sys = serde_json::json!({
-                            "os": std::env::consts::OS,
-                            "arch": std::env::consts::ARCH,
-                            "version": env!("CARGO_PKG_VERSION"),
-                            "library_count": this.store.read(cx).library().into_iter().filter(|s| this.store.read(cx).is_visible(crate::store::Area::Library, s, false)).count(),
-                            "theme": this.store.read(cx).prefs().theme,
-                            "host_heap_mb": this.store.read(cx).prefs().host_heap_mb,
-                        })
-                        .to_string();
-                        let p = this.store.read(cx).prefs().redacted_for_diag();
-                        let p_json = serde_json::to_string_pretty(&p).unwrap_or_default();
-                        this.diag_task = Some(cx.spawn(async move |this, cx| {
-                            let Ok(Ok(Some(path))) = rx.await else {
-                                let _ = this.update(cx, |this, _| this.diag_task = None);
-                                return;
-                            };
-                            let path_bg = path.clone();
-                            let note = cx
-                                .background_executor()
-                                .spawn(async move {
-                                    match crate::diag::export_bundle(&path_bg, &sys, &p_json) {
-                                        Ok(()) => format!("Saved diagnostics to {}", path_bg.display()),
-                                        Err(e) => format!("Couldn't export diagnostics: {e}"),
-                                    }
+                    .child({
+                        let diag_busy = self.diag_task.is_some();
+                        ui::action_button_compact("diag-export-btn", if diag_busy { "Exporting…" } else { "Export bundle" }, ButtonTone::Primary)
+                            .when(diag_busy, |b| b.opacity(0.55))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if this.diag_task.is_some() {
+                                    return;
+                                }
+                                let rx = cx.prompt_for_new_path(&std::env::home_dir().unwrap_or_default(), Some("kuroyomi-diagnostics.zip"));
+                                let sys = serde_json::json!({
+                                    "os": std::env::consts::OS,
+                                    "arch": std::env::consts::ARCH,
+                                    "version": env!("CARGO_PKG_VERSION"),
+                                    "library_count": this.store.read(cx).library().into_iter().filter(|s| this.store.read(cx).is_visible(crate::store::Area::Library, s, false)).count(),
+                                    "theme": this.store.read(cx).prefs().theme,
+                                    "host_heap_mb": this.store.read(cx).prefs().host_heap_mb,
                                 })
-                                .await;
-                            let _ = this.update(cx, |this, cx| {
-                                this.diag_task = None;
-                                this.diag_note = note;
+                                .to_string();
+                                let p = this.store.read(cx).prefs().redacted_for_diag();
+                                let p_json = serde_json::to_string_pretty(&p).unwrap_or_default();
+                                this.diag_note = "Preparing diagnostic bundle…".into();
                                 cx.notify();
-                            });
-                        }));
-                    }))),
+                                this.diag_task = Some(cx.spawn(async move |this, cx| {
+                                    let Ok(Ok(Some(path))) = rx.await else {
+                                        let _ = this.update(cx, |this, cx| {
+                                            this.diag_task = None;
+                                            this.diag_note.clear();
+                                            cx.notify();
+                                        });
+                                        return;
+                                    };
+                                    let path_bg = path.clone();
+                                    let note = cx
+                                        .background_executor()
+                                        .spawn(async move {
+                                            match crate::diag::export_bundle(&path_bg, &sys, &p_json) {
+                                                Ok(()) => format!("Saved diagnostics to {}", path_bg.display()),
+                                                Err(e) => format!("Couldn't export diagnostics: {e}"),
+                                            }
+                                        })
+                                        .await;
+                                    let _ = this.update(cx, |this, cx| {
+                                        this.diag_task = None;
+                                        this.diag_note = note;
+                                        cx.notify();
+                                    });
+                                }));
+                            }))
+                    }),
             ))
             .when(!self.diag_note.is_empty(), |d| d.child(div().pb(u(10.)).child(note_line(&self.diag_note))));
 

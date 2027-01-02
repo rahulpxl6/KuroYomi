@@ -61,6 +61,7 @@ fn clear_secrets(prefs: &mut Prefs) {
     prefs.webdav_last_etag.clear();
     prefs.privacy_pin_hash.clear();
     prefs.cbz_password.clear();
+    prefs.cbz_archive_passwords.clear();
     prefs.gdrive_token.clear();
     prefs.self_hosted_key.clear();
     prefs.mangadex_refresh_token.clear();
@@ -86,11 +87,13 @@ fn restore_local_secrets_and_runtime(dst: &mut Prefs, local: &Prefs) {
     dst.doh_url = local.doh_url.clone();
     dst.privacy_pin_hash = local.privacy_pin_hash.clone();
     dst.app_lock_enabled = local.app_lock_enabled;
+    dst.app_lock_idle_mins = local.app_lock_idle_mins;
     dst.app_lock_hello = local.app_lock_hello;
     dst.allow_insecure_http = local.allow_insecure_http;
     dst.allow_unredacted_logs = local.allow_unredacted_logs;
     dst.trusted_extensions = local.trusted_extensions.clone();
     dst.cbz_password = local.cbz_password.clone();
+    dst.cbz_archive_passwords = local.cbz_archive_passwords.clone();
     dst.gdrive_token = local.gdrive_token.clone();
     dst.mangadex_refresh_token = local.mangadex_refresh_token.clone();
     dst.mangadex_access_token = local.mangadex_access_token.clone();
@@ -389,7 +392,7 @@ impl Store {
             && let Some(src_obj) = prefs_val.as_object()
         {
             let mut merged_json = serde_json::to_value(self.prefs()).unwrap_or_else(|_| serde_json::json!({}));
-            let mut incoming_opts = None;
+            let mut incoming_opts: Option<(crate::store::LibraryOptions, serde_json::Map<String, Value>)> = None;
             let cat_id_keys = [
                 "default_category",
                 "hidden_categories",
@@ -424,11 +427,13 @@ impl Store {
                 "doh_url",
                 "privacy_pin_hash",
                 "app_lock_enabled",
+                "app_lock_idle_mins",
                 "app_lock_hello",
                 "allow_insecure_http",
                 "allow_unredacted_logs",
                 "trusted_extensions",
                 "cbz_password",
+                "cbz_archive_passwords",
                 "gdrive_token",
                 "mangadex_refresh_token",
                 "mangadex_access_token",
@@ -452,7 +457,12 @@ impl Store {
             if let Some(dst_obj) = merged_json.as_object_mut() {
                 for (k, v) in src_obj {
                     if k == "library_options" {
-                        incoming_opts = serde_json::from_value::<crate::store::LibraryOptions>(v.clone()).ok();
+                        if let (Ok(parsed_opts), Some(raw_obj)) = (
+                            serde_json::from_value::<crate::store::LibraryOptions>(v.clone()),
+                            v.as_object(),
+                        ) {
+                            incoming_opts = Some((parsed_opts, raw_obj.clone()));
+                        }
                         continue;
                     }
                     if cat_id_keys.contains(&k.as_str())
@@ -507,7 +517,45 @@ impl Store {
                                     if !warnings.is_empty() {
                                         tracing::warn!(target: "sync", "normalized imported design_presets_json ({})", warnings.join(" "));
                                     }
-                                    parsed.design_presets_json = crate::design::encode_custom_presets(&list);
+                                    let mut merged = crate::design::parse_custom_presets_lenient(&local.design_presets_json)
+                                        .map(|(cur, _)| cur)
+                                        .unwrap_or_default();
+                                    for mut inc in list {
+                                        if merged.len() >= crate::design::CUSTOM_PRESET_MAX
+                                            || merged.iter().any(|x| x.name.eq_ignore_ascii_case(&inc.name))
+                                        {
+                                            continue;
+                                        }
+                                        let mut id = inc.id.clone();
+                                        if id.is_empty()
+                                            || crate::design::is_reserved_preset_id(&id)
+                                            || merged.iter().any(|x| x.id.eq_ignore_ascii_case(&id))
+                                        {
+                                            let slug: String = id
+                                                .trim_start_matches("custom-")
+                                                .chars()
+                                                .take(48)
+                                                .collect();
+                                            let base = if slug.is_empty() {
+                                                "custom-imported".to_string()
+                                            } else {
+                                                format!("custom-{slug}")
+                                            };
+                                            let mut cand = base.clone();
+                                            let mut n = 2usize;
+                                            while crate::design::is_reserved_preset_id(&cand)
+                                                || merged.iter().any(|x| x.id.eq_ignore_ascii_case(&cand))
+                                            {
+                                                cand = format!("{base}-{n}");
+                                                n += 1;
+                                            }
+                                            id = cand;
+                                        }
+                                        inc.id = id.clone();
+                                        inc.spec.preset_id = id;
+                                        merged.push(inc);
+                                    }
+                                    parsed.design_presets_json = crate::design::encode_custom_presets(&merged);
                                 }
                                 Err(e) => {
                                     tracing::warn!(target: "sync", "keeping local design_presets_json (backup value invalid: {e})");
@@ -620,7 +668,49 @@ impl Store {
                         apply(&mut parsed.nsfw.sources, "sources");
                         apply(&mut parsed.nsfw.extensions, "extensions");
                     }
-                    if let Some(opts) = incoming_opts {
+                    if let Some((opts, raw_opts)) = incoming_opts {
+                        // Restore non-ephemeral view fields when explicitly present in the backup.
+                        // Keep `recent_sources`, `recent_global_searches`, `times`, and `updated_at` local.
+                        if raw_opts.contains_key("group") {
+                            parsed.library_options.group = opts.group;
+                        }
+                        if raw_opts.contains_key("separate_views") {
+                            parsed.library_options.separate_views = opts.separate_views;
+                        }
+                        if let Some(raw_cards) = raw_opts.get("cards").and_then(Value::as_object)
+                            && let Ok(mut card_json) = serde_json::to_value(&parsed.library_options.cards)
+                            && let Some(dst_cards) = card_json.as_object_mut()
+                        {
+                            for (k, v) in raw_cards {
+                                dst_cards.insert(k.clone(), v.clone());
+                            }
+                            if let Ok(merged_cards) = serde_json::from_value::<crate::store::CardOptions>(card_json) {
+                                parsed.library_options.cards = merged_cards;
+                            }
+                        }
+                        if raw_opts.contains_key("filter_or") {
+                            parsed.library_options.filter_or = opts.filter_or;
+                        }
+                        if raw_opts.contains_key("tracker_statuses") {
+                            parsed.library_options.tracker_statuses = opts.tracker_statuses;
+                        }
+                        if raw_opts.contains_key("chapter_sort") {
+                            parsed.library_options.chapter_sort = opts.chapter_sort.min(3);
+                        }
+                        if raw_opts.contains_key("hide_cr_shelf") {
+                            parsed.library_options.hide_cr_shelf = opts.hide_cr_shelf;
+                        }
+                        if raw_opts.contains_key("hide_cat_counts") {
+                            parsed.library_options.hide_cat_counts = opts.hide_cat_counts;
+                        }
+                        for (k, list) in opts.merged_sources {
+                            let entry = parsed.library_options.merged_sources.entry(k).or_default();
+                            for m in list {
+                                if !entry.iter().any(|x| x.source == m.source && x.url == m.url) {
+                                    entry.push(m);
+                                }
+                            }
+                        }
                         for dc in opts.dynamic_categories {
                             if !parsed.library_options.dynamic_categories.iter().any(|x| x.name.eq_ignore_ascii_case(&dc.name)) {
                                 let next_id = parsed.library_options.dynamic_categories.iter().map(|x| x.id).max().unwrap_or(0) + 1;
@@ -671,14 +761,7 @@ impl Store {
                             parsed.library_options.series_scan_include.entry(k).or_insert(list);
                         }
                     }
-                    parsed.page_gap = parsed.page_gap.min(200);
-                    parsed.reader_column_w = parsed.reader_column_w.min(4000);
-                    parsed.reader_center_margin = parsed.reader_center_margin.min(600);
-                    parsed.download_ahead = parsed.download_ahead.min(20);
-                    parsed.download_page_concurrency = parsed.download_page_concurrency.clamp(1, 16);
-                    parsed.data_saver_quality = parsed.data_saver_quality.clamp(10, 100);
-                    parsed.app_lock_idle_mins = parsed.app_lock_idle_mins.min(24 * 60);
-                    parsed.host_heap_mb = parsed.host_heap_mb.map(|mb| mb.clamp(crate::host::MIN_HEAP_MB, 4096));
+                    parsed.clamp_ranges();
                     self.edit_prefs_direct(|p| *p = parsed);
                     meta_changed = true;
                 }

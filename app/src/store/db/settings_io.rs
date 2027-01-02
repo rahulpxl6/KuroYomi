@@ -596,6 +596,7 @@ pub(super) fn apply_settings(
     p.card_glow_source = txt("card_glow_source", &p.card_glow_source);
     p.card_glow_mode = txt("card_glow_mode", &p.card_glow_mode);
     p.card_glow_intensity = num("card_glow_intensity", p.card_glow_intensity as i64).clamp(0, 45) as u8;
+    p.clamp_ranges();
     d.zoom = match scalars.get("zoom") {
         Some(Sql::Real(z)) => Some(*z as f32),
         Some(Sql::Null) => None,

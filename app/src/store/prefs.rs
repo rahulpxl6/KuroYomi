@@ -678,6 +678,46 @@ pub struct Prefs {
 }
 
 impl Prefs {
+    /// Clamps persisted and imported numeric preferences to the single canonical app range.
+    /// Explicitly preserves sentinel values (`0` = default, `9999` = full Webtoon column width).
+    pub fn clamp_ranges(&mut self) {
+        self.page_gap = self.page_gap.min(200);
+        self.reader_column_w = if self.reader_column_w == 9999 {
+            9999
+        } else {
+            self.reader_column_w.min(4000)
+        };
+        self.reader_center_margin = self.reader_center_margin.min(48);
+        self.reader_brightness = if self.reader_brightness == 0 {
+            0
+        } else {
+            self.reader_brightness.clamp(45, 100)
+        };
+        self.reader_warm_strength = if self.reader_warm_strength == 0 {
+            0
+        } else {
+            self.reader_warm_strength.clamp(10, 60)
+        };
+        self.download_ahead = self.download_ahead.min(5);
+        self.download_page_concurrency = self.download_page_concurrency.clamp(0, 3);
+        self.download_sources_limit = self.download_sources_limit.min(10);
+        self.download_delay_ms = self.download_delay_ms.min(5000);
+        self.data_saver_quality = if self.data_saver_quality == 0 {
+            0
+        } else {
+            self.data_saver_quality.clamp(40, 90)
+        };
+        self.app_lock_idle_mins = self.app_lock_idle_mins.min(240);
+        self.card_glow_intensity = if self.card_glow_intensity == 0 || self.card_glow_intensity == 16 {
+            0
+        } else {
+            self.card_glow_intensity.clamp(5, 45)
+        };
+        self.host_heap_mb = self
+            .host_heap_mb
+            .map(|mb| mb.clamp(crate::host::MIN_HEAP_MB, 4096));
+    }
+
     /// Whether to display the unified relative date ladder (ON by default unless user turned it off).
     pub fn use_relative_timestamps(&self) -> bool {
         !self.absolute_timestamps

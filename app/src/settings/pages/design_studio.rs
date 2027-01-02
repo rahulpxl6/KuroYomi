@@ -4112,7 +4112,11 @@ impl Settings {
                     }),
             );
         }
-        out.push(section("Advanced", "", many(adv_rows)));
+        out.push(section(
+            "Advanced",
+            "",
+            one(self.tracked_row(schema::ids::APP_DESIGN_ADVANCED, many(adv_rows))),
+        ));
 
         if !q.is_empty() && !matched_any && !is_toolbar_query(&q) {
             out.push(section(

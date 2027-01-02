@@ -1354,7 +1354,7 @@ use std::sync::Arc;
         assert!(!dst.prefs().auto_delete_on_manual_mark);
         assert!(!dst.prefs().migrate_delete_downloads);
         assert_eq!(dst.prefs().page_gap, 200);
-        assert_eq!(dst.prefs().download_page_concurrency, 1);
+        assert_eq!(dst.prefs().download_page_concurrency, 0);
         assert_eq!(dst.prefs().start_on, "", "unmapped numeric start_on must not leak raw backup category id");
         assert_eq!(dst.solver_url(), "", "solver_url with userinfo/query must be rejected");
         assert_eq!(dst.page_cache_mb_raw(), None, "page_cache_mb=0 must not wipe cache");
@@ -1616,5 +1616,139 @@ use std::sync::Arc;
         assert_eq!(merged[0].filter, "downloaded", "existing local preset wins on name collision");
         assert_eq!(merged[1].id, 6, "incoming preset ID is reassigned sequentially");
         assert_eq!(merged[1].name, "Completed");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn layer66a_json_backup_secures_cbz_map_preserves_full_width_and_merges_options_and_presets() {
+        let dir = std::env::temp_dir().join(format!("kuro-l66a-bk-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let mut s = series();
+        s.in_library = true;
+        let mut src = Store::load(dir.join("src.json"));
+        src.apply_series_edit_vec(|list| list.push(s));
+        let preset_a = crate::design::DesignPreset {
+            id: "custom-a".into(),
+            name: "Preset A".into(),
+            description: "From backup".into(),
+            builtin: false,
+            spec: crate::design::DesignSpec::default(),
+        };
+        let preset_b = crate::design::DesignPreset {
+            id: "custom-dup".into(),
+            name: "Preset B".into(),
+            description: "Colliding id".into(),
+            builtin: false,
+            spec: crate::design::DesignSpec::default(),
+        };
+        src.edit_prefs_direct(|p| {
+            p.cbz_archive_passwords.insert("c:/comics/top-secret.cbz".into(), "ARCHIVE_PW_LEAK".into());
+            p.app_lock_idle_mins = 120;
+            p.reader_column_w = 9999;
+            p.reader_center_margin = 200;
+            p.download_ahead = 18;
+            p.download_page_concurrency = 9;
+            p.data_saver_quality = 99;
+            p.reader_brightness = 12;
+            p.reader_warm_strength = 90;
+            p.design_presets_json = crate::design::encode_custom_presets(&[preset_a, preset_b]);
+            p.library_options.group = "Status".into();
+            p.library_options.separate_views = true;
+            p.library_options.filter_or = true;
+            p.library_options.chapter_sort = 2;
+            p.library_options.tracker_statuses = vec![1, 3];
+            p.library_options.hide_cr_shelf = true;
+            p.library_options.hide_cat_counts = true;
+            p.library_options.cards = crate::store::CardOptions {
+                columns: 4,
+                hide_subtitle: true,
+                resume_button: true,
+                title_lines: 3,
+                aspect: "3:4".into(),
+                gap: "airy".into(),
+                card_style: "scrim".into(),
+                badge_pos: "split".into(),
+                show_progress_bar: true,
+                hide_caught_up_pill: true,
+                dim_done: true,
+                show_tracked_badge: true,
+                show_local_badge: true,
+            };
+            p.library_options.merged_sources.insert(
+                "1\u{1}/m".into(),
+                vec![crate::store::MergedSource {
+                    source: "2".into(),
+                    source_name: "Alt".into(),
+                    url: "/alt".into(),
+                    title: "Alt".into(),
+                    was_in_library: false,
+                }],
+            );
+            p.library_options.recent_sources = vec!["backup-recent".into()];
+        });
+        let (bytes, _) = src.backup_json().unwrap();
+        let exported_txt = String::from_utf8(bytes.clone()).unwrap();
+        assert!(!exported_txt.contains("ARCHIVE_PW_LEAK"), "cbz_archive_passwords leaked into backup JSON");
+
+        let mut dst = Store::load(dir.join("dst.json"));
+        let local_preset = crate::design::DesignPreset {
+            id: "custom-dup".into(),
+            name: "Local Dup".into(),
+            description: "Local".into(),
+            builtin: false,
+            spec: crate::design::DesignSpec::default(),
+        };
+        dst.edit_prefs_direct(|p| {
+            p.cbz_archive_passwords.insert("c:/local/keep.cbz".into(), "LOCAL_KEEP_PW".into());
+            p.app_lock_idle_mins = 5;
+            p.design_presets_json = crate::design::encode_custom_presets(&[local_preset]);
+            p.library_options.recent_sources = vec!["local-recent".into()];
+        });
+        dst.apply_json_restore(bytes).unwrap();
+        assert_eq!(dst.prefs().cbz_archive_passwords.get("c:/local/keep.cbz").map(String::as_str), Some("LOCAL_KEEP_PW"));
+        assert!(!dst.prefs().cbz_archive_passwords.contains_key("c:/comics/top-secret.cbz"));
+        assert_eq!(dst.prefs().app_lock_idle_mins, 5, "backup must not weaken app_lock_idle_mins");
+        assert_eq!(dst.prefs().reader_column_w, 9999, "Full Webtoon width sentinel 9999 must survive restore");
+        assert_eq!(dst.prefs().reader_center_margin, 48);
+        assert_eq!(dst.prefs().download_ahead, 5);
+        assert_eq!(dst.prefs().download_page_concurrency, 3);
+        assert_eq!(dst.prefs().data_saver_quality, 90);
+        assert_eq!(dst.prefs().reader_brightness, 45);
+        assert_eq!(dst.prefs().reader_warm_strength, 60);
+        assert_eq!(dst.prefs().library_options.group, "Status");
+        assert!(dst.prefs().library_options.separate_views);
+        assert!(dst.prefs().library_options.filter_or);
+        assert_eq!(dst.prefs().library_options.chapter_sort, 2);
+        assert_eq!(dst.prefs().library_options.tracker_statuses, vec![1, 3]);
+        assert!(dst.prefs().library_options.hide_cr_shelf);
+        assert!(dst.prefs().library_options.hide_cat_counts);
+        assert!(dst.prefs().library_options.cards.dim_done);
+        assert_eq!(dst.prefs().library_options.cards.card_style, "scrim");
+        assert_eq!(dst.prefs().library_options.merged_sources.get("1\u{1}/m").map(Vec::len), Some(1));
+        assert_eq!(dst.prefs().library_options.recent_sources, vec!["local-recent"]);
+
+        let (presets, _) = crate::design::parse_custom_presets_lenient(&dst.prefs().design_presets_json).unwrap();
+        assert_eq!(presets.len(), 3, "local + imported presets must merge without overwriting");
+        assert_eq!(presets[0].name, "Local Dup");
+        assert!(presets.iter().any(|p| p.name == "Preset A"));
+        assert!(presets.iter().any(|p| p.name == "Preset B" && p.id != "custom-dup"));
+
+        // `.tachibk` extended prefs round-trip preserves 9999 and card glow / reader options.
+        dst.edit_prefs_direct(|p| {
+            p.card_glow_off = true;
+            p.card_glow_intensity = 28;
+            p.reader_force_horizontal_seekbar = true;
+            p.show_excluded_updates = true;
+        });
+        let (tbk_bytes, _) = dst.backup_snapshot().build_tachibk().unwrap();
+        let mut dst2 = Store::load(dir.join("dst2.json"));
+        dst2.apply_tachibk_restore(tbk_bytes).unwrap();
+        assert_eq!(dst2.prefs().reader_column_w, 9999);
+        assert!(dst2.prefs().card_glow_off);
+        assert_eq!(dst2.prefs().card_glow_intensity, 28);
+        assert!(dst2.prefs().reader_force_horizontal_seekbar);
+        assert!(dst2.prefs().show_excluded_updates);
         let _ = std::fs::remove_dir_all(&dir);
     }
