@@ -403,7 +403,16 @@ impl Catalog {
         let valid_url = lower.starts_with("https://")
             && input.len() > 10
             && !input.chars().any(char::is_whitespace)
-            && input["https://".len()..].split('/').next().is_some_and(|h| h.contains('.'));
+            && input["https://".len()..].split('/').next().is_some_and(|authority| {
+                let host = if let Some(rest) = authority.strip_prefix('[') {
+                    rest.split_once(']').map(|(ipv6, _)| ipv6).unwrap_or("")
+                } else {
+                    authority.split(':').next().unwrap_or("")
+                };
+                host.eq_ignore_ascii_case("localhost")
+                    || host.contains(':')
+                    || (host.contains('.') && !host.starts_with('.') && !host.ends_with('.'))
+            });
         if !valid_url {
             self.repo_error = Some("Enter a valid https:// repository URL (e.g. https://example.com/index.min.json).".into());
             cx.notify();
@@ -570,26 +579,17 @@ impl Catalog {
                         .px(u(24.))
                         .pt(u(24.))
                         .pb(u(12.))
-                        .flex()
-                        .items_center()
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_size(u(17.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(theme::text()))
-                                .child(if one {
-                                    "Install from file".to_string()
-                                } else {
-                                    format!("Install {} extensions", self.local.len())
-                                }),
-                        )
-                        .child(
-                            crate::ui::action_button_compact("local-close", "Close", crate::ui::ButtonTone::Secondary)
-                                .on_click(cx.listener(|this, _, _, cx| this.close_local_drawer(cx))),
-                        ),
+                        .border_b_1()
+                        .border_color(rgb(theme::rule()))
+                        .child(crate::ui::modal_header(
+                            if one {
+                                "Install from file".to_string()
+                            } else {
+                                format!("Install {} extensions", self.local.len())
+                            },
+                            "local-close",
+                            cx.listener(|this, _, _, cx| this.close_local_drawer(cx)),
+                        )),
                 )
                 .child(
                     div()
@@ -597,8 +597,10 @@ impl Catalog {
                         .flex_1()
                         .min_h_0()
                         .overflow_y_scroll()
+                        .on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
                         .track_scroll(&self.local_scroll)
-                        .px(u(24.))
+                        .pl(u(24.))
+                        .pr(u(24. + crate::ui::dynamic_scroll_gutter(f32::from(self.local_scroll.max_offset().y))))
                         .pb(u(24.))
                         .children(rows)
                         .when(one, |d| d.child(div().py(u(14.)).child(self.icon_input.clone()))),
@@ -1211,7 +1213,11 @@ impl Catalog {
             Some(
                 crate::ui::action_button_compact(
                     "update-all",
-                    format!("Update all ({})", todo.len()),
+                    if running > 0 {
+                        format!("Update remaining ({}) · {running} running", todo.len())
+                    } else {
+                        format!("Update all ({})", todo.len())
+                    },
                     crate::ui::ButtonTone::Primary,
                 )
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -1467,116 +1473,98 @@ impl Catalog {
                     })),
                 )
                 .when(menu_open, |d| {
-                    let menu = crate::ui::apply_overlay_rim_stateful(
-                        div()
-                            .id(SharedString::from(format!("{id_prefix}-menu")))
-                            .w(u(168.))
-                            .p(u(5.))
-                            .rounded(u(r.radii.ctrl))
-                            .bg(rgb(theme::surface()))
-                            .shadow_lg()
-                            .occlude(),
-                        &r,
-                    )
-                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .flex()
-                    .flex_col()
-                    .gap(u(2.))
-                    .when_some(sid_browse.filter(|_| show_secondary_browse), |m, sid| {
-                        m.child(
-                            div()
-                                .id(SharedString::from(format!("{id_prefix}-m-browse")))
-                                .px(u(10.))
-                                .py(u(6.))
-                                .rounded(u(r.radii.btn))
-                                .text_size(u(12.5))
-                                .text_color(rgb(theme::body()))
-                                .cursor_pointer()
-                                .hover(|s| s.bg(rgb(theme::hover())))
-                                .child("Browse")
+                    let is_cd = matches!(variant, Variant::C | Variant::D);
+                    let menu = crate::ui::context_menu_shell(SharedString::from(format!("{id_prefix}-menu")))
+                        .w(u(180.))
+                        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .when_some(sid_browse.filter(|_| show_secondary_browse), |m, sid| {
+                            m.child(
+                                crate::ui::context_menu_item(
+                                    SharedString::from(format!("{id_prefix}-m-browse")),
+                                    Some("icons/browse.svg"),
+                                    "Browse",
+                                    None,
+                                    false,
+                                )
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.row_menu = None;
                                     cx.emit(BrowseSource(sid.clone()));
                                 })),
-                        )
-                    })
-                    .when_some(sid_test, |m, sid| {
-                        m.child(
-                            div()
-                                .id(SharedString::from(format!("{id_prefix}-m-test")))
-                                .px(u(10.))
-                                .py(u(6.))
-                                .rounded(u(r.radii.btn))
-                                .text_size(u(12.5))
-                                .text_color(rgb(theme::body()))
-                                .cursor_pointer()
-                                .hover(|s| s.bg(rgb(theme::hover())))
-                                .child(if testing { "Testing…" } else { "Test" })
+                            )
+                        })
+                        .when_some(sid_test, |m, sid| {
+                            m.child(
+                                crate::ui::context_menu_item(
+                                    SharedString::from(format!("{id_prefix}-m-test")),
+                                    Some("icons/refresh.svg"),
+                                    if testing { "Testing…" } else { "Test" },
+                                    None,
+                                    false,
+                                )
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.row_menu = None;
                                     if !testing {
                                         this.registry.update(cx, |r, cx| r.test_source(sid.clone(), cx));
                                     }
                                 })),
-                        )
-                    })
-                    .when(has_sources, |m| {
-                        m.child(
-                            div()
-                                .id(SharedString::from(format!("{id_prefix}-m-set")))
-                                .px(u(10.))
-                                .py(u(6.))
-                                .rounded(u(r.radii.btn))
-                                .text_size(u(12.5))
-                                .text_color(rgb(theme::body()))
-                                .cursor_pointer()
-                                .hover(|s| s.bg(rgb(theme::hover())))
-                                .child("Settings")
+                            )
+                        })
+                        .when(has_sources, |m| {
+                            m.child(
+                                crate::ui::context_menu_item(
+                                    SharedString::from(format!("{id_prefix}-m-set")),
+                                    Some("icons/settings.svg"),
+                                    "Settings",
+                                    None,
+                                    false,
+                                )
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.row_menu = None;
                                     this.open_settings(&pkg_s, site_s.as_deref(), cx);
                                 })),
-                        )
-                    })
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("{id_prefix}-m-pin")))
-                            .px(u(10.))
-                            .py(u(6.))
-                            .rounded(u(r.radii.btn))
-                            .text_size(u(12.5))
-                            .text_color(rgb(theme::body()))
-                            .cursor_pointer()
-                            .hover(|s| s.bg(rgb(theme::hover())))
-                            .child(if is_pinned { "Unpin" } else { "Pin to top" })
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.row_menu = None;
-                                this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.toggle_pin(&pkg_p)));
-                            })),
-                    )
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("{id_prefix}-m-rm")))
-                            .px(u(10.))
-                            .py(u(6.))
-                            .rounded(u(r.radii.btn))
-                            .text_size(u(12.5))
-                            .text_color(rgb(theme::danger_text()))
-                            .cursor_pointer()
-                            .hover(|s| s.bg(rgb(theme::danger_wash())))
-                            .child(if armed_m { "Confirm remove?" } else { "Remove" })
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if this.confirm_rm.as_deref() != Some(arm_rm.as_str()) {
-                                    this.arm_confirm(arm_rm.clone(), cx);
-                                    return;
-                                }
-                                if this.row_menu.as_deref() == Some(mk_close.as_str()) {
+                            )
+                        })
+                        .when(is_cd, |m| {
+                            m.child(
+                                crate::ui::context_menu_item(
+                                    SharedString::from(format!("{id_prefix}-m-pin")),
+                                    Some("icons/pin.svg"),
+                                    if is_pinned { "Unpin" } else { "Pin to top" },
+                                    None,
+                                    false,
+                                )
+                                .on_click(cx.listener(move |this, _, _, cx| {
                                     this.row_menu = None;
-                                }
-                                this.clear_confirm();
-                                this.remove(&ext_rm, cx);
-                            })),
-                    );
+                                    this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.toggle_pin(&pkg_p)));
+                                })),
+                            )
+                        })
+                        .child(if armed_m {
+                            crate::ui::context_menu_item_armed(
+                                SharedString::from(format!("{id_prefix}-m-rm")),
+                                Some("icons/trash.svg"),
+                                "Confirm remove?",
+                            )
+                        } else {
+                            crate::ui::context_menu_item(
+                                SharedString::from(format!("{id_prefix}-m-rm")),
+                                Some("icons/trash.svg"),
+                                "Remove",
+                                None,
+                                true,
+                            )
+                        }
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if this.confirm_rm.as_deref() != Some(arm_rm.as_str()) {
+                                this.arm_confirm(arm_rm.clone(), cx);
+                                return;
+                            }
+                            if this.row_menu.as_deref() == Some(mk_close.as_str()) {
+                                this.row_menu = None;
+                            }
+                            this.clear_confirm();
+                            this.remove(&ext_rm, cx);
+                        })));
                     d.child(
                         div()
                             .absolute()
@@ -1668,7 +1656,7 @@ impl Catalog {
                                         let tip = meta_tip.clone();
                                         move |_, cx| cx.new(|_| crate::Tip(tip.clone())).into()
                                     })
-                                    .child(if variant == Variant::C && !has_update { lang_display.clone() } else { meta.clone() }),
+                                    .child(if variant == Variant::C && !has_update && !lang_display.is_empty() { lang_display.clone() } else { meta.clone() }),
                             )
                         })
                 };
@@ -1732,7 +1720,7 @@ impl Catalog {
                                                     })
                                                     .when(show_pills, |d| d.children(health_pill_el)),
                                             )
-                                            .when(!meta_display_empty(&lang_display), |d| d.child(meta_el)),
+                                            .when(!meta_display_empty(&meta), |d| d.child(meta_el)),
                                     ),
                             )
                             .child({
@@ -2229,7 +2217,26 @@ impl Catalog {
                 } else {
                     div()
                         .px(u(PAD))
-                        .child(crate::ui::empty_state("icons/search.svg", "No matching extensions", "Try adjusting your search or language filters.", None))
+                        .child(crate::ui::empty_state(
+                            "icons/search.svg",
+                            "No matching extensions",
+                            "Try adjusting your search or language filters.",
+                            Some(
+                                crate::ui::action_button_compact("ext-clear-filters", "Clear filters", crate::ui::ButtonTone::Primary)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.clear_confirm();
+                                        this.lang = None;
+                                        this.search_query.clear();
+                                        this.search.update(cx, |i, cx| {
+                                            i.clear_on_escape = false;
+                                            i.set_text(String::new(), cx);
+                                            i.focus(window, cx);
+                                        });
+                                        cx.notify();
+                                    }))
+                                    .into_any_element(),
+                            ),
+                        ))
                         .into_any_element()
                 }
             }
@@ -2420,7 +2427,7 @@ impl Render for Catalog {
         }
 
         (self.cols, self.card_w) = ext_grid_layout(variant, crate::content_width(window));
-        let filter_key = (query, self.lang.clone(), nsfw);
+        let filter_key = (query.clone(), self.lang.clone(), nsfw);
         let filter_changed = self.filter_key_seen.as_ref() != Some(&filter_key);
         let layout_changed = self.zoom_seen != crate::zoom()
             || self.variant_seen != variant
@@ -2516,9 +2523,20 @@ impl Render for Catalog {
         };
 
         let repos = self.store.read(cx).repos().len();
+        let filtered_avail = !query.is_empty() || self.lang.is_some() || !nsfw;
         let note = match repos {
             0 => "no repos yet".into(),
+            1 if filtered_avail => format!(
+                "{} of {} available in 1 repo",
+                crate::stats::fmt_num(self.available.len() as u64),
+                crate::stats::fmt_num(self.index_len as u64),
+            ),
             1 => format!("{} available in 1 repo", crate::stats::fmt_num(self.index_len as u64)),
+            n if filtered_avail => format!(
+                "{} of {} available in {n} repos",
+                crate::stats::fmt_num(self.available.len() as u64),
+                crate::stats::fmt_num(self.index_len as u64),
+            ),
             n => format!("{} available in {n} repos", crate::stats::fmt_num(self.index_len as u64)),
         };
         let this = cx.entity();
@@ -2580,8 +2598,9 @@ impl Render for Catalog {
                     .when(self.lang_menu_open, |d| {
                         let opts = div()
                             .id("lang-dd-list")
-                            .max_h(u(260.))
+                            .max_h(u(252.))
                             .overflow_y_scroll()
+                            .on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
                             .restrict_scroll_to_axis()
                             .track_scroll(&self.lang_menu_scroll)
                             .p(u(4.))
@@ -2595,8 +2614,10 @@ impl Render for Catalog {
                                 let oid = SharedString::from(format!("lang-dd-{}", code.as_deref().unwrap_or("all")));
                                 div()
                                     .id(oid)
+                                    .h(u(28.))
+                                    .flex()
+                                    .items_center()
                                     .px(u(10.))
-                                    .py(u(6.))
                                     .rounded(u(r_dd.radii.btn))
                                     .text_size(u(12.5))
                                     .cursor_pointer()
@@ -2704,31 +2725,31 @@ impl Render for Catalog {
                         .gap(u(8.))
                         .child(lang_bar)
                         .child(if nsfw_locked {
-                            crate::ui::filter_chip("nsfw", "18+ hidden (Settings)", false)
-                                .opacity(0.6)
-                                .tooltip(|_, cx| {
-                                    cx.new(|_| {
-                                        crate::Tip(
-                                            "Controlled by Settings > Browse > Content filter (NSFW)".into(),
-                                        )
-                                    })
-                                    .into()
-                                })
+                            crate::ui::status_pill("18+ hidden (Settings)", crate::ui::StatusTone::Neutral)
+                                .opacity(0.75)
+                                .into_any_element()
                         } else {
-                            crate::ui::filter_chip("nsfw", "Show 18+", nsfw_pref).on_click(cx.listener(
-                                |this, _, _, cx| {
+                            crate::ui::filter_chip("nsfw", "Show 18+", nsfw_pref)
+                                .on_click(cx.listener(|this, _, _, cx| {
                                     this.clear_confirm();
                                     this.store
                                         .update(cx, |s, cx| s.edit_prefs(cx, |p| p.catalog_show_nsfw = !p.catalog_show_nsfw));
-                                },
-                            ))
+                                }))
+                                .into_any_element()
                         }),
                 )
                 .child(
                     div()
+                        .id("catalog-list-wrap")
                         .relative()
                         .flex_1()
                         .min_h_0()
+                        .on_scroll(cx.listener(|this, _, _, cx| {
+                            if this.row_menu.take().is_some() || this.lang_menu_open {
+                                this.lang_menu_open = false;
+                                cx.notify();
+                            }
+                        }))
                         .child(
                             list(self.list.clone(), move |ix, _, cx| this.update(cx, |this, cx| this.item(ix, narrow, cx)))
                                 .size_full(),
@@ -2747,21 +2768,23 @@ impl Render for Catalog {
                 }
                 match ev.keystroke.key.as_str() {
                     "down" => {
+                        let z = crate::zoom().max(0.1);
                         this.lang_menu_idx = (this.lang_menu_idx.min(lang_dd_kbd.len() - 1) + 1).min(lang_dd_kbd.len() - 1);
                         let row_y = this.lang_menu_idx as f32 * 30.;
-                        let cur_y = (-f32::from(this.lang_menu_scroll.offset().y) / crate::zoom()).max(0.);
-                        if row_y + 30. > cur_y + 240. {
-                            this.lang_menu_scroll.set_offset(gpui::point(gpui::px(0.), gpui::px(-(row_y + 30. - 240.) * crate::zoom())));
+                        let cur_y = (-f32::from(this.lang_menu_scroll.offset().y) / z).max(0.);
+                        if row_y + 30. > cur_y + 244. {
+                            this.lang_menu_scroll.set_offset(gpui::point(gpui::px(0.), gpui::px(-(row_y + 30. - 244.) * z)));
                         }
                         cx.stop_propagation();
                         cx.notify();
                     }
                     "up" => {
+                        let z = crate::zoom().max(0.1);
                         this.lang_menu_idx = this.lang_menu_idx.min(lang_dd_kbd.len() - 1).saturating_sub(1);
                         let row_y = this.lang_menu_idx as f32 * 30.;
-                        let cur_y = (-f32::from(this.lang_menu_scroll.offset().y) / crate::zoom()).max(0.);
+                        let cur_y = (-f32::from(this.lang_menu_scroll.offset().y) / z).max(0.);
                         if row_y < cur_y {
-                            this.lang_menu_scroll.set_offset(gpui::point(gpui::px(0.), gpui::px(-row_y * crate::zoom())));
+                            this.lang_menu_scroll.set_offset(gpui::point(gpui::px(0.), gpui::px(-row_y * z)));
                         }
                         cx.stop_propagation();
                         cx.notify();
@@ -2877,8 +2900,8 @@ impl Render for Catalog {
     }
 }
 
-fn meta_display_empty(lang_display: &str) -> bool {
-    lang_display.is_empty()
+fn meta_display_empty(meta: &str) -> bool {
+    meta.trim().is_empty()
 }
 
 #[cfg(test)]

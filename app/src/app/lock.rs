@@ -2,7 +2,7 @@
 
 use super::*;
 
-pub(super) fn can_lock_app(pin_hash: &str, hello_enabled: bool) -> bool {
+pub(crate) fn can_lock_app(pin_hash: &str, hello_enabled: bool) -> bool {
     !pin_hash.is_empty() || hello_enabled
 }
 
@@ -179,9 +179,14 @@ impl Root {
         self.lock_err = "Waiting for Windows Hello…".into();
         cx.notify();
         cx.spawn(async move |this, cx| {
+            let hello_msg = if design::resolved().lock_show_brand {
+                "Unlock KuroYomi library"
+            } else {
+                "Verify identity to unlock"
+            };
             let res = cx
                 .background_executor()
-                .spawn(async move { security::verify_windows_hello("Unlock KuroYomi library", hwnd) })
+                .spawn(async move { security::verify_windows_hello(hello_msg, hwnd) })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.lock_busy = false;
@@ -370,27 +375,15 @@ impl Root {
                         .w_full()
                         .flex()
                         .gap(u(6.))
-                        .child(if hello_on {
-                            key_btn(
-                                "lock-pad-hello".into(),
-                                "Hello",
-                                true,
-                                Box::new(|this, window, cx| {
-                                    let hwnd = security::window_hwnd(window);
-                                    this.unlock_with_hello(hwnd, cx);
-                                }),
-                            )
-                        } else {
-                            key_btn(
-                                "lock-pad-clear".into(),
-                                "Clear",
-                                true,
-                                Box::new(|this, _, cx| {
-                                    this.lock_pin.update(cx, |i, cx| i.clear(cx));
-                                    cx.notify();
-                                }),
-                            )
-                        })
+                        .child(key_btn(
+                            "lock-pad-clear".into(),
+                            "Clear",
+                            true,
+                            Box::new(|this, _, cx| {
+                                this.lock_pin.update(cx, |i, cx| i.clear(cx));
+                                cx.notify();
+                            }),
+                        ))
                         .child(key_btn(
                             "lock-pad-0".into(),
                             "0",
@@ -410,7 +403,7 @@ impl Root {
                                 .h(u(38.))
                                 .justify_center()
                                 .tooltip(|_, cx| cx.new(|_| crate::Tip("Backspace".into())).into())
-                                .when(self.lock_busy, |b| b.opacity(0.5))
+                                .when(pad_locked, |b| b.opacity(0.45).cursor_default())
                                 .child(
                                     gpui::svg()
                                         .path("icons/backspace.svg")
@@ -418,7 +411,7 @@ impl Root {
                                         .text_color(rgb(theme::body())),
                                 )
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    if this.lock_busy {
+                                    if this.lock_busy || this.lock_retry_at.is_some_and(|u| u > std::time::Instant::now()) {
                                         return;
                                     }
                                     this.lock_pin.update(cx, |i, cx| {
@@ -431,7 +424,6 @@ impl Root {
                         ),
                 )
         });
-        let _ = pad_locked;
         let or_divider = (hello_on && has_pin).then(|| {
             div()
                 .w_full()
@@ -444,13 +436,19 @@ impl Root {
         });
         Some(
             div()
-                .id("app-lock-overlay")
+                .id("app-lock-wrap")
+                .relative()
                 .occlude()
                 .absolute()
                 .inset_0()
                 .bg(rgb(theme::bg()))
-                .overflow_y_scroll()
                 .child(
+                    div()
+                        .id("app-lock-overlay")
+                        .track_scroll(&self.lock_scroll)
+                        .size_full()
+                        .overflow_y_scroll()
+                        .child(
                     div()
                         .w_full()
                         .min_h_full()
@@ -635,8 +633,10 @@ impl Root {
                                     )
                                 }),
                         ),
+                    ),
                 ),
-            ),
+            )
+            .child(crate::scrollbar("app-lock-scroll", self.lock_scroll.clone())),
         )
     }
 }

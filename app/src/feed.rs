@@ -566,10 +566,10 @@ impl Feed {
     fn row(&mut self, i: usize, near_vertical: bool, view_w: f32, cx: &mut Context<Self>) -> AnyElement {
         let live_source = self.registry.read(cx).source(&self.rows[i].0.id);
         let source = live_source.unwrap_or_else(|| self.rows[i].0.clone());
-        let label = if source.lang.is_empty() || source.lang == "en" {
+        let label = if source.lang.is_empty() || source.lang.eq_ignore_ascii_case("en") {
             source.name.clone()
         } else {
-            format!("{} · {}", source.name, source.lang)
+            format!("{} · {}", source.name, crate::registry::lang_label(&source.lang))
         };
         let r = design::resolved();
         let framed = matches!(r.families.cards, design::Variant::B | design::Variant::D);
@@ -596,22 +596,35 @@ impl Feed {
                     })),
                 )
                 .into_any_element(),
-            ShelfState::Failed(e) => div()
-                .py(u(8.))
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(u(10.))
-                .child(div().text_size(u(13.)).text_color(rgb(theme::danger_text())).child(e.clone()))
-                .child(
-                    ui::action_button_compact(
-                        SharedString::from(format!("feed-retry-{}", source.id)),
-                        "Retry",
-                        ui::ButtonTone::Secondary,
+            ShelfState::Failed(e) => {
+                let friendly = crate::app::readable(e);
+                let raw_tip: SharedString = e.clone().into();
+                div()
+                    .py(u(8.))
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(u(10.))
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("feed-err-{}", source.id)))
+                            .text_size(u(13.))
+                            .text_color(rgb(theme::danger_text()))
+                            .when(raw_tip != friendly.as_str(), |d| {
+                                d.tooltip(move |_, cx| cx.new(|_| crate::Tip(raw_tip.clone())).into())
+                            })
+                            .child(friendly),
                     )
-                    .on_click(cx.listener(move |this, _, _, cx| this.retry_shelf(i, cx))),
-                )
-                .into_any_element(),
+                    .child(
+                        ui::action_button_compact(
+                            SharedString::from(format!("feed-retry-{}", source.id)),
+                            "Retry",
+                            ui::ButtonTone::Secondary,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| this.retry_shelf(i, cx))),
+                    )
+                    .into_any_element()
+            }
             ShelfState::Loaded(data) if data.items.is_empty() && !data.has_more => div()
                 .py(u(8.))
                 .text_size(u(13.))
@@ -807,21 +820,36 @@ impl Feed {
                         .px(u(8.))
                         .when(loading_more, |d| d.opacity(0.6).cursor_default())
                         .when(!loading_more, |d| d.cursor_pointer().hover(|s| s.bg(rgb(theme::hover()))))
-                        .child(
-                            gpui::svg()
-                                .path(if loading_more {
-                                    "icons/more.svg"
-                                } else if lm_err.is_some() {
+                        .child({
+                            let svg_el = gpui::svg()
+                                .path(if loading_more || lm_err.is_some() {
                                     "icons/refresh.svg"
                                 } else {
                                     "icons/chevron.svg"
                                 })
                                 .size(u(16.))
-                                .text_color(rgb(if lm_err.is_some() { theme::danger_text() } else { theme::accent_text() }))
-                                .when(!loading_more && lm_err.is_none(), |s| {
-                                    s.with_transformation(gpui::Transformation::rotate(gpui::radians(-std::f32::consts::FRAC_PI_2)))
-                                }),
-                        )
+                                .text_color(rgb(if lm_err.is_some() { theme::danger_text() } else { theme::accent_text() }));
+                            if loading_more {
+                                use gpui::AnimationExt;
+                                svg_el
+                                    .with_animation(
+                                        SharedString::from(format!("feed-more-spin-{}", source.id)),
+                                        gpui::Animation::new(std::time::Duration::from_millis(900)).repeat(),
+                                        |el, t| {
+                                            el.with_transformation(gpui::Transformation::rotate(gpui::radians(
+                                                std::f32::consts::TAU * t,
+                                            )))
+                                        },
+                                    )
+                                    .into_any_element()
+                            } else if lm_err.is_some() {
+                                svg_el.into_any_element()
+                            } else {
+                                svg_el
+                                    .with_transformation(gpui::Transformation::rotate(gpui::radians(-std::f32::consts::FRAC_PI_2)))
+                                    .into_any_element()
+                            }
+                        })
                         .child(div().text_size(u(12.)).font_weight(FontWeight::MEDIUM).text_color(rgb(theme::muted())).child(more_label))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if !loading_more {
@@ -841,9 +869,10 @@ impl Feed {
                         let group = SharedString::from(format!("feed-shelf-{}", source.id));
                         let pad_top = if framed { (6. * r.density_pad_scale).round() } else { 0. };
                         let border_top = if r.families.cards == design::Variant::D && r.edge_style != design::EdgeStyle::SolidFill { 1. } else { 0. };
-                        let shelf_max_x = f32::from(self.shelves[i].max_offset().x);
+                        let z = crate::zoom().max(0.1);
+                        let shelf_max_x = f32::from(self.shelves[i].max_offset().x) / z;
                         let can_left = shelf_x > 2.;
-                        let can_right = shelf_max_x > 2. && shelf_x * crate::zoom() < shelf_max_x - 2.;
+                        let can_right = shelf_max_x > 2. && shelf_x < shelf_max_x - 2.;
                         let arrow = |dir: i32| {
                             let left = dir < 0;
                             let id = SharedString::from(format!("feed-arr-{}-{dir}", source.id));
@@ -871,10 +900,11 @@ impl Feed {
                                     .restrict_scroll_to_axis()
                                     .track_scroll(&self.shelves[i])
                                     .on_scroll(cx.listener(move |_, _, _, cx| {
-                                        let sx = (-f32::from(shelf_handle.offset().x) / crate::zoom()).max(0.);
-                                        let mx = f32::from(shelf_handle.max_offset().x);
+                                        let z = crate::zoom().max(0.1);
+                                        let sx = (-f32::from(shelf_handle.offset().x) / z).max(0.);
+                                        let mx = f32::from(shelf_handle.max_offset().x) / z;
                                         let now_left = sx > 2.;
-                                        let now_right = mx > 2. && sx * crate::zoom() < mx - 2.;
+                                        let now_right = mx > 2. && sx < mx - 2.;
                                         let first = (sx / stride).floor() as usize;
                                         let band = (first.saturating_sub(4), first + h_vis + 8);
                                         if h_band.get() != band || now_left != can_left || now_right != can_right {
@@ -984,7 +1014,7 @@ impl Feed {
                 .max_h(u(340.))
                 .overflow_y_scroll()
                 .p(u(14.))
-                .pr(u(18.))
+                .pr(u(14. + crate::ui::dynamic_scroll_gutter(f32::from(self.cat_editor_scroll.max_offset().y))))
                 .flex()
                 .flex_col()
                 .gap(u(10.))
@@ -1147,7 +1177,8 @@ impl Feed {
                                     .track_scroll(&self.cat_chips_scroll)
                                     .max_h(u(140.))
                                     .overflow_y_scroll()
-                                    .pr(u(12.))
+                                    .on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
+                                    .pr(u(crate::ui::dynamic_scroll_gutter(f32::from(self.cat_chips_scroll.max_offset().y))))
                                     .flex()
                                     .flex_wrap()
                                     .gap(u(4.))
@@ -1274,9 +1305,10 @@ impl Render for Feed {
             "latest releases".to_string()
         };
         let vp = window.viewport_size();
-        let view_h = f32::from(vp.height) / crate::zoom();
-        let view_w = crate::content_width(window);
-        let scroll_y = (-f32::from(self.scroll.offset().y) / crate::zoom()).max(0.);
+        let z = crate::zoom().max(0.1);
+        let view_h = f32::from(vp.height) / z;
+        let view_w = crate::content_width(window) / z;
+        let scroll_y = (-f32::from(self.scroll.offset().y) / z).max(0.);
         let r_est = design::resolved();
         let cover_h_est = ui::series_card_cover_w(CARD, &r_est) * CARD_H / CARD_W;
         let full_row_h = (cover_h_est + if r_est.families.cards == design::Variant::C { 56. } else { 98. }).max(180.);
@@ -1373,7 +1405,7 @@ impl Render for Feed {
             .children(cat_editor_el)
             .when(source_chips.len() > 1 || !cat_names.is_empty(), |d| {
                 let has_cats = !cat_names.is_empty();
-                let has_srcs = !source_chips.is_empty();
+                let show_src_div = !source_chips.is_empty() && (source_chips.len() > 1 || has_cats);
                 let tab_div = || div().flex_none().self_center().w(gpui::px(1.)).h(u(16.)).mx(u(4.)).bg(rgb(theme::rule()));
                 d.child(
                     div()
@@ -1387,25 +1419,33 @@ impl Render for Feed {
                             this.filter_category = None;
                             cx.notify();
                         })))
-                        .when(has_cats, |d| d.child(tab_div()))
-                        .children(cat_names.into_iter().map(|cname| {
+                        .children(cat_names.into_iter().enumerate().map(|(ci, cname)| {
                             let on = self.filter_category.as_deref() == Some(cname.as_str());
                             let cname_c = cname.clone();
                             let id = SharedString::from(format!("feed-scat-item-{cname}"));
-                            ui::scope_tab(id, cname, None, on).on_click(cx.listener(move |this, _, _, cx| {
+                            let chip = ui::scope_tab(id, cname, None, on).on_click(cx.listener(move |this, _, _, cx| {
                                 this.filter_source = None;
                                 this.filter_category = if on { None } else { Some(cname_c.clone()) };
                                 cx.notify();
-                            }))
+                            }));
+                            if ci == 0 && has_cats {
+                                div().flex().items_center().gap(u(4.)).child(tab_div()).child(chip).into_any_element()
+                            } else {
+                                chip.into_any_element()
+                            }
                         }))
-                        .when(has_srcs, |d| d.child(tab_div()))
-                        .children(source_chips.into_iter().map(|(sid, sname)| {
+                        .children(source_chips.into_iter().enumerate().map(|(si, (sid, sname))| {
                             let on = self.filter_source.as_deref() == Some(sid.as_str());
                             let id = SharedString::from(format!("feed-src-item-{sid}"));
-                            ui::scope_tab(id, sname, None, on).on_click(cx.listener(move |this, _, _, cx| {
+                            let chip = ui::scope_tab(id, sname, None, on).on_click(cx.listener(move |this, _, _, cx| {
                                 this.filter_source = if on { None } else { Some(sid.clone()) };
                                 cx.notify();
-                            }))
+                            }));
+                            if si == 0 && show_src_div {
+                                div().flex().items_center().gap(u(4.)).child(tab_div()).child(chip).into_any_element()
+                            } else {
+                                chip.into_any_element()
+                            }
                         })),
                 )
             })

@@ -105,7 +105,7 @@ fn palette_max_box_w_logical(variant: design::Variant) -> f32 {
 
 fn palette_chrome_h_logical(box_w_logical: f32, compact_footer: bool) -> f32 {
     if compact_footer {
-        if box_w_logical < 200. { 148. } else { 112. }
+        if box_w_logical < 200. { 148. } else { 96. }
     } else if box_w_logical < 200. {
         240.
     } else if box_w_logical < 230. {
@@ -115,11 +115,10 @@ fn palette_chrome_h_logical(box_w_logical: f32, compact_footer: bool) -> f32 {
     } else if box_w_logical < 580. {
         138.
     } else {
-        112.
+        96.
     }
 }
 
-#[cfg(test)]
 fn palette_list_height(rows: &[PaletteRow], row_h_logical: f32, box_max_h: f32, chrome_h: f32, zoom: f32) -> f32 {
     let z = zoom.max(0.01);
     let max_list_h = (box_max_h - chrome_h).max(0.);
@@ -175,18 +174,26 @@ fn palette_rows(groups: impl IntoIterator<Item = &'static str>, grouped: bool) -
 }
 
 fn latest_chapter_label(s: &store::Series) -> Option<String> {
-    let ch = s.chapters.iter().find(|c| {
-        !s.scanlators_chosen || !s.hidden_scanlators.iter().any(|h| h == store::scanlator(c))
-    })?;
-    let num = crate::chapter_num::chapter_number(ch)?;
-    if !num.is_finite() || num < 0.0 {
-        return None;
+    let best_ch = s
+        .visible()
+        .iter()
+        .filter_map(|c| {
+            let n = crate::chapter_num::chapter_number(c)?;
+            (n.is_finite() && n >= 0.0).then_some(n)
+        })
+        .fold(None::<f64>, |acc, n| Some(acc.map_or(n, |a| a.max(n))));
+    if let Some(num) = best_ch {
+        return Some(if (num - num.round()).abs() < 1e-4 {
+            format!("Ch. {}", num.round() as i64)
+        } else {
+            format!("Ch. {num}")
+        });
     }
-    if (num - num.round()).abs() < 1e-4 {
-        Some(format!("Ch. {}", num.round() as i64))
-    } else {
-        Some(format!("Ch. {num}"))
-    }
+    s.progress
+        .as_ref()
+        .map(|p| p.chapter_name.trim())
+        .filter(|name| !name.is_empty())
+        .map(str::to_string)
 }
 
 fn series_subtitle(latest: Option<String>, source_name: &str) -> Option<String> {
@@ -636,10 +643,19 @@ impl Root {
                     let source = self.registry.read(cx).source_or_saved(&s.source, &s.source_name);
                     self.show(Tab::Library, window, cx);
                     self.open_manga(&browse::OpenManga { source, manga: s.manga }, window, cx);
+                } else {
+                    self.show_toast("Your library is empty — add a series from Browse first.".into(), false, cx);
                 }
             }
             Go::Shortcuts => self.open_shortcuts(cx),
-            Go::LockApp => self.lock_if_configured(cx),
+            Go::LockApp => {
+                let p = self.store.read(cx).prefs();
+                if crate::app::lock::can_lock_app(&p.privacy_pin_hash, p.app_lock_hello) {
+                    self.lock_if_configured(cx);
+                } else {
+                    self.show_toast("Set up a PIN or Windows Hello in Settings › Security & privacy.".into(), false, cx);
+                }
+            }
             Go::OpenDataFolder => {
                 let dir = self.store.read(cx).dir();
                 crate::open_folder(&dir);
@@ -864,7 +880,7 @@ impl Root {
         let zoom = crate::zoom();
         let layout = palette_layout(f32::from(vp.width), f32::from(vp.height), zoom, variant);
         self.sync_palette_entries(cx);
-        let (input, scroll_list, empty, row_count, only_search, query_non_empty) = {
+        let (input, scroll_list, empty, row_count, only_search, query_non_empty, box_h) = {
             let p = self.palette.as_mut()?;
             p.page_step = layout.page_step;
             if p.zoom_seen != zoom {
@@ -885,10 +901,13 @@ impl Root {
             }
             let only_search = !p.entries.is_empty() && p.entries.iter().all(|e| e.group == "SEARCH");
             let qne = !p.input.read(cx).text.trim().is_empty();
-            (p.input.clone(), p.list.clone(), p.rows.is_empty(), p.rows.len(), only_search, qne)
+            let banner_h = if only_search && qne { 36. * zoom } else { 0. };
+            let chrome_h = layout.chrome_h + banner_h;
+            let list_h = palette_list_height(&p.rows, row_h, layout.box_max_h, chrome_h, zoom);
+            let fit_h = (list_h + chrome_h).min(layout.box_max_h).min(480. * zoom);
+            (p.input.clone(), p.list.clone(), p.rows.is_empty(), p.rows.len(), only_search, qne, fit_h)
         };
         let scroll_pad = 6. + crate::ui::dynamic_scroll_gutter(f32::from(scroll_list.max_offset_for_scrollbar().y));
-        let box_h = layout.box_max_h.min(480. * zoom);
         let this = cx.entity();
         let pad_top = layout.pad_top;
         let rise_px = layout.rise_px;

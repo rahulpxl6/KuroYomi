@@ -504,6 +504,7 @@ impl ExtSettings {
                     .child(
                         ui::action_button_compact(SharedString::from(format!("sb-dec-{key}")), "", ui::ButtonTone::Secondary)
                             .child(ui::minus_icon(10., theme::body()))
+                            .tooltip(|_, cx| cx.new(|_| crate::Tip("Decrease".into())).into())
                             .when(cur <= min_v, |b| b.opacity(0.45))
                             .when(cur > min_v, |b| {
                                 b.on_click(cx.listener(move |this, _, _, cx| {
@@ -536,6 +537,7 @@ impl ExtSettings {
                     .child(
                         ui::action_button_compact(SharedString::from(format!("sb-inc-{key}")), "", ui::ButtonTone::Secondary)
                             .child(ui::plus_icon(10., theme::body()))
+                            .tooltip(|_, cx| cx.new(|_| crate::Tip("Increase".into())).into())
                             .when(cur >= max_v, |b| b.opacity(0.45))
                             .when(cur < max_v, |b| {
                                 b.on_click(cx.listener(move |this, _, _, cx| {
@@ -682,33 +684,26 @@ impl Render for ExtSettings {
         } else {
             Some(crate::settings::classify_note_tone(&self.status))
         };
-        let pinned_banner = matches!(status_tone, Some(crate::settings::NoteTone::Error | crate::settings::NoteTone::Warn)).then(|| {
-            let is_err = matches!(status_tone, Some(crate::settings::NoteTone::Error));
-            div()
-                .mx(u(24.))
-                .mt(u(10.))
-                .px(u(12.))
-                .py(u(8.))
-                .rounded(u(crate::design::resolved().radii.ctrl))
-                .bg(rgb(if is_err { theme::danger_wash() } else { theme::warning_wash() }))
-                .flex()
-                .items_center()
-                .gap(u(8.))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_size(u(12.5))
-                        .text_color(rgb(if is_err { theme::danger_text() } else { theme::warning() }))
-                        .child(self.status.clone()),
-                )
-                .child(
-                    ui::action_button_compact("ext-settings-err-dismiss", "Dismiss", ui::ButtonTone::Ghost)
-                        .on_click(cx.listener(|this, _, _, cx| {
+        let pinned_banner = status_tone.and_then(|tone| {
+            let toast_tone = match tone {
+                crate::settings::NoteTone::Error => ui::ToastTone::Error,
+                crate::settings::NoteTone::Warn => ui::ToastTone::Warn,
+                _ => return None,
+            };
+            Some(
+                div()
+                    .mx(u(24.))
+                    .mt(u(10.))
+                    .child(ui::notice_banner(
+                        self.status.clone(),
+                        toast_tone,
+                        "ext-settings-err-dismiss",
+                        cx.listener(|this, _, _, cx| {
                             this.status = "".into();
                             cx.notify();
-                        })),
-                )
+                        }),
+                    )),
+            )
         });
         let inline_info = matches!(status_tone, Some(crate::settings::NoteTone::Info));
         let name = self
@@ -733,6 +728,7 @@ impl Render for ExtSettings {
             let lang = self.source().map(|s| s.lang).unwrap_or_default();
             let lang_lbl = crate::registry::lang_label(&lang);
             let on = self.shown.contains(&lang);
+            let is_last_enabled = on && !self.sources.iter().any(|s| s.lang != lang && self.shown.contains(&s.lang));
             div()
                 .flex()
                 .flex_wrap()
@@ -740,34 +736,58 @@ impl Render for ExtSettings {
                 .gap_3()
                 .pb(u(8.))
                 .child(div().text_size(u(13.)).text_color(rgb(theme::muted())).child(format!("Show {lang_lbl} in Browse")))
-                .child(ui::toggle_switch("in-browse", on, None).on_click(cx.listener(move |this, _, _, cx| {
-                    let mut langs = this.shown.clone();
-                    if on {
-                        langs.retain(|x| *x != lang);
-                    } else {
-                        langs.push(lang.clone());
-                    }
-                    // Keep at least one offered language enabled or the extension disappears from Browse.
-                    if langs.iter().any(|l| this.sources.iter().any(|s| &s.lang == l)) && langs != this.shown {
-                        this.shown = langs.clone();
-                        this.changed = true;
-                        let pkg = this.pkg.clone();
-                        this.store.update(cx, |s, cx| s.set_languages(&pkg, langs, cx));
-                        cx.notify();
-                    }
-                })))
+                .child(
+                    ui::disabled(ui::toggle_switch("in-browse", on, None), is_last_enabled)
+                        .tooltip(move |_, cx| {
+                            let tip = if is_last_enabled {
+                                "At least one language must stay enabled in Browse."
+                            } else if on {
+                                "Hide this language in Browse"
+                            } else {
+                                "Show this language in Browse"
+                            };
+                            cx.new(|_| crate::Tip(tip.into())).into()
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if is_last_enabled {
+                                return;
+                            }
+                            let mut langs = this.shown.clone();
+                            if on {
+                                langs.retain(|x| *x != lang);
+                            } else {
+                                langs.push(lang.clone());
+                            }
+                            // Keep at least one offered language enabled or the extension disappears from Browse.
+                            if langs.iter().any(|l| this.sources.iter().any(|s| &s.lang == l)) && langs != this.shown {
+                                this.shown = langs.clone();
+                                this.changed = true;
+                                let pkg = this.pkg.clone();
+                                this.store.update(cx, |s, cx| s.set_languages(&pkg, langs, cx));
+                                cx.notify();
+                            }
+                        })),
+                )
         });
         let panel = ui::drawer_shell("ext-settings", 460.)
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(gpui::MouseButton::Right, |_, _, cx| cx.stop_propagation())
-            .child(ui::modal_header(
-                format!("{name} settings"),
-                "ext-settings-close",
-                {
-                    let ent = cx.entity();
-                    move |_, _, cx| ent.update(cx, |this, cx| this.close_with_flush(cx))
-                },
-            ))
+            .child(
+                div()
+                    .px(u(24.))
+                    .pt(u(24.))
+                    .pb(u(10.))
+                    .border_b_1()
+                    .border_color(rgb(theme::rule()))
+                    .child(ui::modal_header(
+                        format!("{name} settings"),
+                        "ext-settings-close",
+                        {
+                            let ent = cx.entity();
+                            move |_, _, cx| ent.update(cx, |this, cx| this.close_with_flush(cx))
+                        },
+                    )),
+            )
             .when(!self.note.is_empty(), |d| {
                 d.child(div().px(u(24.)).pt(u(10.)).pb(u(6.)).text_size(u(12.5)).text_color(rgb(theme::muted())).child(self.note.clone()))
             })
@@ -797,6 +817,35 @@ impl Render for ExtSettings {
                             .children(rows),
                     )
                     .child(crate::scrollbar("ext-settings-scroll", self.scroll.clone())),
+            )
+            .child(
+                div()
+                    .px(u(24.))
+                    .py(u(12.))
+                    .border_t_1()
+                    .border_color(rgb(theme::rule()))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(u(8.))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(u(12.))
+                            .text_color(rgb(theme::muted()))
+                            .child(if self.inflight_writes > 0 || self.closing {
+                                "Saving…"
+                            } else {
+                                "Changes apply automatically"
+                            }),
+                    )
+                    .child(
+                        ui::action_button_compact("ext-settings-done", "Done", ui::ButtonTone::Secondary).on_click({
+                            let ent = cx.entity();
+                            move |_, _, cx| ent.update(cx, |this, cx| this.close_with_flush(cx))
+                        }),
+                    ),
             );
         div()
             .id("ext-settings-backdrop")

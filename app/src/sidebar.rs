@@ -70,7 +70,13 @@ pub(crate) fn item(id: impl Into<gpui::ElementId>, short: AnyElement, label: Sha
 
 pub(crate) fn item_with_badge(id: impl Into<gpui::ElementId>, short: AnyElement, label: SharedString, badge: Option<(SharedString, u32)>, on: bool, narrow: bool) -> gpui::Stateful<gpui::Div> {
     let tip: SharedString = match &badge {
-        Some((count, bg)) if *bg == theme::warning() => format!("{label} ({} failed)", count.trim_start_matches('!')).into(),
+        Some((count, bg)) if *bg == theme::warning() => {
+            if let Some((a, f)) = count.split_once(" · !") {
+                format!("{label} ({a} active, {f} failed)").into()
+            } else {
+                format!("{label} ({} failed)", count.trim_start_matches('!')).into()
+            }
+        }
         Some((count, _)) => format!("{label} ({count})").into(),
         None => label.clone(),
     };
@@ -159,7 +165,7 @@ pub(crate) fn item_with_badge(id: impl Into<gpui::ElementId>, short: AnyElement,
                 )
             }
         })
-        .when(narrow, |d| d.tooltip(move |_, cx| cx.new(|_| Tip(tip.clone())).into()))
+        .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone())).into())
 }
 
 const MOVE: std::time::Duration = std::time::Duration::from_millis(320);
@@ -318,7 +324,7 @@ fn incognito(on: bool, narrow: bool) -> gpui::Stateful<gpui::Div> {
         .bg(rgb(theme::surface()))
         .when(!on, |d| d.hover(|s| s.bg(rgb(theme::hover()))))
         .child(content)
-        .when(narrow, |d| d.tooltip(|_, cx| cx.new(|_| Tip("Incognito".into())).into()))
+        .tooltip(|_, cx| cx.new(|_| Tip("Incognito".into())).into())
 }
 
 fn label(text: impl Into<SharedString>) -> impl IntoElement {
@@ -388,7 +394,12 @@ impl Root {
             if active > 0 && failed > 0 {
                 let a = if active > 99 { "99+".into() } else { active.to_string() };
                 let f = if failed > 99 { "99+".into() } else { failed.to_string() };
-                Some((SharedString::from(format!("{a} · !{f}")), theme::warning()))
+                let label = if active > 99 && failed > 99 {
+                    "99+!".to_string()
+                } else {
+                    format!("{a}·!{f}")
+                };
+                Some((SharedString::from(label), theme::warning()))
             } else if active > 0 {
                 let label = if active > 99 { "99+".into() } else { active.to_string() };
                 Some((SharedString::from(label), theme::accent()))
@@ -589,9 +600,10 @@ impl Root {
             .text_color(rgb(theme::muted()))
             .cursor_pointer()
             .hover(|s| s.bg(rgb(theme::hover())))
+            .when(narrow, |d| d.tooltip(|_, cx| cx.new(|_| Tip("Search (Ctrl+K)".into())).into()))
             .child(search_icon())
             .when(!narrow, |d| {
-                d.child(div().flex_1().child("Search")).child(
+                d.child(div().flex_1().min_w_0().truncate().child("Search")).child(
                     ui::kbd(ui::shortcut_label(&[ui::ShortcutMod::CmdOrCtrl], "K")).py(u(1.)).px(u(5.)).text_size(u(11.)).text_color(rgb(theme::faint())),
                 )
             })
@@ -679,10 +691,10 @@ impl Root {
             .child(nav(Tab::Browse, "一覧", "Browse", browse_badge, cx))
             .child(nav(Tab::Downloads, "保存", "Downloads", downloads_badge, cx))
             .child(nav(Tab::Settings, "設定", "Settings", None, cx));
-        let sources_collapsed = !narrow && self.side_sources_collapsed;
+        let sources_collapsed = !narrow && self.store.read(cx).prefs().side_sources_collapsed;
         let has_sources = !source_rows.is_empty();
         let sources_header = (!narrow && has_sources).then(|| {
-            let lbl = SharedString::from(format!("SOURCES ({total_sources})"));
+            let lbl = SharedString::from(format!("SOURCES ({})", crate::stats::fmt_num(total_sources as u64)));
             div()
                 .id("side-sources-toggle")
                 .flex_none()
@@ -691,12 +703,13 @@ impl Root {
                 .flex()
                 .items_center()
                 .justify_between()
+                .gap(u(6.))
                 .cursor_pointer()
                 .hover(|s| s.text_color(rgb(theme::muted())))
                 .font_family(crate::fonts::mono())
                 .text_size(u(10.5))
                 .text_color(rgb(theme::faint()))
-                .child(lbl)
+                .child(div().min_w_0().truncate().child(lbl))
                 .child(
                     gpui::svg()
                         .path("icons/chevron.svg")
@@ -708,7 +721,7 @@ impl Root {
                         }),
                 )
                 .on_click(cx.listener(|this, _, _, cx| {
-                    this.side_sources_collapsed = !this.side_sources_collapsed;
+                    this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.side_sources_collapsed = !p.side_sources_collapsed));
                     this.side_scroll.set_offset(Default::default());
                     cx.notify();
                 }))

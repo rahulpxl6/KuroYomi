@@ -549,7 +549,11 @@ impl Library {
                                         .flex_1()
                                         .min_w_0()
                                         .child(crate::ui::modal_header(
-                                            format!("Duplicates · {total_groups} groups · {total_entries} entries"),
+                                            format!(
+                                                "Duplicates · {total_groups} {} · {total_entries} {}",
+                                                if total_groups == 1 { "group" } else { "groups" },
+                                                if total_entries == 1 { "entry" } else { "entries" },
+                                            ),
                                             "dupes-close",
                                             cx.listener(|this, _, _, cx| {
                                                 this.dupes_open = false;
@@ -600,7 +604,11 @@ impl Library {
                                     d.child(
                                         crate::ui::confirm_button_compact(
                                             "dupe-merge-all",
-                                            format!("Merge all recommended ({})", merge_all_batch.len()),
+                                            if self.dupes_filter == 0 {
+                                                format!("Merge all ({})", merge_all_batch.len())
+                                            } else {
+                                                format!("Merge filtered ({})", merge_all_batch.len())
+                                            },
                                             "Confirm merge all?",
                                             armed_all,
                                         )
@@ -688,17 +696,31 @@ impl Library {
                                         .flex_col()
                                         .gap(u(10.))
                                         .when(cards.is_empty(), |d| {
-                                    let close_btn = crate::ui::action_button("dupes-empty-close", "Close", crate::ui::ButtonTone::Primary).on_click(cx.listener(|this, _, _, cx| {
-                                        this.dupes_open = false;
-                                        this.dupes_note.clear();
-                                        cx.notify();
-                                    }));
-                                    d.child(crate::ui::empty_state(
-                                        "icons/icon-folder.svg",
-                                        "No duplicate titles left",
-                                        "Every library series has a unique title and tracker match.",
-                                        Some(close_btn.into_any_element()),
-                                    ))
+                                    if self.dupes_filter != 0 && n_all > 0 {
+                                        let reset_btn = crate::ui::action_button("dupes-empty-all", "Show all", crate::ui::ButtonTone::Primary).on_click(cx.listener(|this, _, _, cx| {
+                                            this.dupes_filter = 0;
+                                            this.dupes_limit = 30;
+                                            cx.notify();
+                                        }));
+                                        d.child(crate::ui::empty_state(
+                                            "icons/icon-folder.svg",
+                                            "No duplicates in this filter",
+                                            "Try switching back to All to view the other duplicate groups.",
+                                            Some(reset_btn.into_any_element()),
+                                        ))
+                                    } else {
+                                        let close_btn = crate::ui::action_button("dupes-empty-close", "Close", crate::ui::ButtonTone::Primary).on_click(cx.listener(|this, _, _, cx| {
+                                            this.dupes_open = false;
+                                            this.dupes_note.clear();
+                                            cx.notify();
+                                        }));
+                                        d.child(crate::ui::empty_state(
+                                            "icons/icon-folder.svg",
+                                            "No duplicate titles left",
+                                            "Every library series has a unique title and tracker match.",
+                                            Some(close_btn.into_any_element()),
+                                        ))
+                                    }
                                 })
                                 .children(cards)
                                 .when(remaining_groups > 0, |d| {

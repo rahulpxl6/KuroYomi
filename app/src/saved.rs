@@ -364,11 +364,12 @@ impl Saved {
         let dl = crate::downloads::get(cx).read(cx);
         let q = self.query.clone();
         let filter = self.filter;
-        let (to_del, skipped_active): (Vec<(std::path::PathBuf, Value)>, usize) = {
+        let (to_del, skipped_active, skipped_local): (Vec<(std::path::PathBuf, Value)>, usize, usize) = {
             let store = self.store.read(cx);
             let reg = self.registry.read(cx);
             let mut to_del = Vec::new();
-            let mut skipped = 0usize;
+            let mut skipped_active = 0usize;
+            let mut skipped_local = 0usize;
             for row in &self.rows {
                 let s_url = row.manga["url"].as_str().unwrap_or_default();
                 if !Self::row_visible(store, &row.source.id, s_url)
@@ -380,7 +381,11 @@ impl Saved {
                 let Some(s) = store.get(&row.source.id, s_url) else { continue };
                 let flags = s.read_flags(&row.chapters);
                 for (ch, read) in row.chapters.iter().zip(flags) {
-                    if !read || row.source.id == crate::local::SOURCE_ID {
+                    if !read {
+                        continue;
+                    }
+                    if row.source.id == crate::local::SOURCE_ID {
+                        skipped_local += 1;
                         continue;
                     }
                     let Some(cu) = ch["url"].as_str() else { continue };
@@ -395,6 +400,7 @@ impl Saved {
                     }
                     if let Some(sec_src) = ch["_sourceId"].as_str().filter(|id| !id.is_empty()) {
                         if sec_src == crate::local::SOURCE_ID {
+                            skipped_local += 1;
                             continue;
                         }
                         if let Some(sec_url) = ch["_mangaUrl"].as_str()
@@ -422,19 +428,27 @@ impl Saved {
                     }
                     let ch_src = reg.source_for_chapter(&row.source, ch);
                     if dl.has_job(&ch_src.id, cu) {
-                        skipped += 1;
+                        skipped_active += 1;
                         continue;
                     }
                     to_del.push((row.folder.dir.clone(), ch.clone()));
                 }
             }
-            (to_del, skipped)
+            (to_del, skipped_active, skipped_local)
         };
+        let local_label = local_dir_label(self.store.read(cx));
         if to_del.is_empty() {
+            let mut skips = Vec::new();
+            if skipped_active > 0 {
+                skips.push(format!("{skipped_active} with active downloads"));
+            }
+            if skipped_local > 0 {
+                skips.push(format!("{skipped_local} kept in {local_label}"));
+            }
             self.notice = Some((
-                if skipped_active > 0 {
-                    format!("No read chapters deleted ({skipped_active} skipped with active downloads).")
-                } else if !q.is_empty() {
+                if !skips.is_empty() {
+                    format!("No read chapters deleted ({} skipped).", skips.join(", "))
+                } else if !q.is_empty() || filter != OfflineFilter::All {
                     "No read chapters match the current filter.".into()
                 } else {
                     "No read chapters to delete.".into()
@@ -446,8 +460,15 @@ impl Saved {
         }
         let count = to_del.len();
         self.notice = Some((
-            if skipped_active > 0 {
-                format!("Deleting {count} read {} ({skipped_active} skipped with active downloads)…", if count == 1 { "chapter" } else { "chapters" })
+            if skipped_active > 0 || skipped_local > 0 {
+                let mut skips = Vec::new();
+                if skipped_active > 0 {
+                    skips.push(format!("{skipped_active} active"));
+                }
+                if skipped_local > 0 {
+                    skips.push(format!("{skipped_local} in {local_label}"));
+                }
+                format!("Deleting {count} read {} ({} skipped)…", if count == 1 { "chapter" } else { "chapters" }, skips.join(", "))
             } else {
                 format!("Deleting {count} read {}…", if count == 1 { "chapter" } else { "chapters" })
             },
@@ -471,11 +492,20 @@ impl Saved {
             let (ok, failed) = rx.await.unwrap_or((0, count));
             let _ = this.update(cx, |this, cx| {
                 let word = |n: usize| if n == 1 { "chapter" } else { "chapters" };
-                this.notice = Some(match (failed, skipped_active) {
-                    (0, 0) => (format!("Deleted {ok} read {}.", word(ok)), ui::ToastTone::Ok),
-                    (0, s) => (format!("Deleted {ok} read {} ({s} skipped with active downloads).", word(ok)), ui::ToastTone::Warn),
-                    (f, 0) => (format!("Deleted {ok} of {count} read {} ({f} failed — files may be in use).", word(count)), ui::ToastTone::Error),
-                    (f, s) => (format!("Deleted {ok} of {count} read {} ({f} failed, {s} skipped with active downloads).", word(count)), ui::ToastTone::Error),
+                let mut skips = Vec::new();
+                if skipped_active > 0 {
+                    skips.push(format!("{skipped_active} with active downloads"));
+                }
+                if skipped_local > 0 {
+                    skips.push(format!("{skipped_local} in {local_label}"));
+                }
+                let skip_suffix = if skips.is_empty() { String::new() } else { format!(" ({} skipped)", skips.join(", ")) };
+                this.notice = Some(if failed > 0 {
+                    (format!("Deleted {ok} of {count} read {} ({failed} failed — files may be in use){skip_suffix}.", word(count)), ui::ToastTone::Error)
+                } else if !skips.is_empty() {
+                    (format!("Deleted {ok} read {}{skip_suffix}.", word(ok)), ui::ToastTone::Warn)
+                } else {
+                    (format!("Deleted {ok} read {}.", word(ok)), ui::ToastTone::Ok)
                 });
                 crate::downloads::bump_disk_gen();
                 this.rescan(cx);
@@ -538,10 +568,11 @@ impl Saved {
             });
         }
         if skipped_local > 0 {
+            let local_label = local_dir_label(self.store.read(cx));
             parts.push(if skipped_local == 1 {
-                "1 local library series (kept in local/)".into()
+                format!("1 local library series (kept in {local_label})")
             } else {
-                format!("{skipped_local} local library series (kept in local/)")
+                format!("{skipped_local} local library series (kept in {local_label})")
             });
         }
         if dirs.is_empty() {
@@ -1116,7 +1147,9 @@ impl Render for Saved {
         let select_mode = self.select_mode;
         let focused_idx = self.focused_idx;
         let notice = self.notice.clone();
-        let delete_label = if self.query.is_empty() && self.filter == OfflineFilter::All { "Delete all" } else { "Delete shown" };
+        let local_label = local_dir_label(self.store.read(cx));
+        let delete_is_all = self.query.is_empty() && self.filter == OfflineFilter::All;
+        let delete_label = if delete_is_all { "Delete all" } else { "Delete shown" };
         let row_stride = if list_view { 1 } else { cols.max(1) };
         div()
             .size_full()
@@ -1133,15 +1166,60 @@ impl Render for Saved {
                     cx.stop_propagation();
                     return;
                 }
+                if ev.keystroke.key == "escape" && !m.modified() {
+                    if this.confirm_all.is_some() || this.confirm_read.is_some() || this.confirm_sel.is_some() {
+                        this.clear_confirm();
+                        cx.stop_propagation();
+                        cx.notify();
+                    } else if this.select_mode {
+                        this.select_mode = false;
+                        this.selected.clear();
+                        cx.stop_propagation();
+                        cx.notify();
+                    } else if this.focused_idx.take().is_some() {
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                    return;
+                }
                 if this.shown.is_empty() || this.search.read(cx).is_focused(window) {
                     return;
                 }
                 let step = row_stride.max(1);
+                let scroll_list_to = |handle: &gpui::ScrollHandle, idx: usize| {
+                    let z = crate::zoom().max(0.1);
+                    let row_h = 54. * z;
+                    let vp_h = f32::from(handle.bounds().size.height).max(row_h * 4.);
+                    let cur_y = (-f32::from(handle.offset().y)).max(0.);
+                    let top_y = idx as f32 * row_h;
+                    let bot_y = top_y + row_h;
+                    if top_y < cur_y {
+                        handle.set_offset(gpui::point(gpui::px(0.), gpui::px(-top_y)));
+                    } else if bot_y > cur_y + vp_h {
+                        handle.set_offset(gpui::point(gpui::px(0.), gpui::px(-(bot_y - vp_h))));
+                    }
+                };
                 match ev.keystroke.key.as_str() {
+                    "right" if !m.modified() && !list_view => {
+                        let next = this.focused_idx.map_or(0, |i| (i + 1).min(this.shown.len() - 1));
+                        this.focused_idx = Some(next);
+                        this.grid.scroll_to_item(next / step, gpui::ScrollStrategy::Nearest);
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                    "left" if !m.modified() && !list_view => {
+                        let next = this.focused_idx.map_or(0, |i| i.saturating_sub(1));
+                        this.focused_idx = Some(next);
+                        this.grid.scroll_to_item(next / step, gpui::ScrollStrategy::Nearest);
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
                     "down" if !m.modified() => {
                         let next = this.focused_idx.map_or(0, |i| (i + step).min(this.shown.len() - 1));
                         this.focused_idx = Some(next);
-                        if !list_view {
+                        if list_view {
+                            scroll_list_to(&this.list_scroll, next);
+                        } else {
                             this.grid.scroll_to_item(next / step, gpui::ScrollStrategy::Nearest);
                         }
                         cx.stop_propagation();
@@ -1150,22 +1228,45 @@ impl Render for Saved {
                     "up" if !m.modified() => {
                         let next = this.focused_idx.map_or(0, |i| i.saturating_sub(step));
                         this.focused_idx = Some(next);
-                        if !list_view {
+                        if list_view {
+                            scroll_list_to(&this.list_scroll, next);
+                        } else {
                             this.grid.scroll_to_item(next / step, gpui::ScrollStrategy::Nearest);
                         }
                         cx.stop_propagation();
                         cx.notify();
+                    }
+                    "space" if !m.modified() && this.select_mode => {
+                        if let Some(fi) = this.focused_idx
+                            && let Some(&ri) = this.shown.get(fi)
+                            && let Some(row) = this.rows.get(ri)
+                        {
+                            let k = row.folder.key.clone();
+                            if !this.selected.remove(&k) {
+                                this.selected.insert(k);
+                            }
+                            cx.stop_propagation();
+                            cx.notify();
+                        }
                     }
                     "enter" if !m.modified() => {
                         if let Some(fi) = this.focused_idx
                             && let Some(&ri) = this.shown.get(fi)
                             && let Some(row) = this.rows.get(ri)
                         {
-                            cx.emit(OpenSaved {
-                                source: row.source.clone(),
-                                manga: row.manga.clone(),
-                                chapters: row.chapters.clone(),
-                            });
+                            if this.select_mode {
+                                let k = row.folder.key.clone();
+                                if !this.selected.remove(&k) {
+                                    this.selected.insert(k);
+                                }
+                                cx.notify();
+                            } else {
+                                cx.emit(OpenSaved {
+                                    source: row.source.clone(),
+                                    manga: row.manga.clone(),
+                                    chapters: row.chapters.clone(),
+                                });
+                            }
                             cx.stop_propagation();
                         }
                     }
@@ -1273,7 +1374,7 @@ impl Render for Saved {
                                     }
                                 }))
                             }))
-                            .children((count > 0).then(|| {
+                            .children((!select_mode && count > 0).then(|| {
                                 ui::confirm_button("saved-del-read", "Delete read", ui::confirm_label("delete read"), confirming_read).on_click(cx.listener(|this, _, _, cx| {
                                     if this.confirm_read.take().is_some_and(|t| t.elapsed() <= crate::ui::CONFIRM_FOR) {
                                         this.confirm_read_task = None;
@@ -1296,8 +1397,8 @@ impl Render for Saved {
                                     }
                                 }))
                             }))
-                            .children((count > 0).then(|| {
-                                ui::confirm_button("saved-del-all", delete_label, ui::confirm_label("delete all"), confirming).on_click(cx.listener(|this, _, _, cx| {
+                            .children((!select_mode && count > 0).then(|| {
+                                ui::confirm_button("saved-del-all", delete_label, ui::confirm_label(if delete_is_all { "delete all" } else { "delete shown" }), confirming).on_click(cx.listener(|this, _, _, cx| {
                                     if this.confirm_all.take().is_some_and(|t| t.elapsed() <= crate::ui::CONFIRM_FOR) {
                                         this.confirm_task = None;
                                         this.delete_all(cx);
@@ -1390,13 +1491,13 @@ impl Render for Saved {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(ui::empty_state(
+                    .child(ui::empty_state_centered(
                         "icons/download.svg",
                         if has_rows { "No matching offline series" } else { "No offline series yet" },
                         if has_rows {
-                            "Try clearing your search or filter chips to see all offline series."
+                            "Try clearing your search or filter chips to see all offline series.".into()
                         } else {
-                            "Right-click a chapter, click DL, then Unread on a series page, or place CBZ folders in local/ to read offline."
+                            format!("Right-click a chapter on a series page (or open the DL menu and choose Unread), or place CBZ archives or chapter folders in {local_label} to read offline.")
                         },
                         Some(actions.into_any_element()),
                     ))
@@ -1450,13 +1551,23 @@ impl Render for Saved {
     }
 }
 
-struct LocalFound {
-    manga: Value,
-    chapters: Vec<Value>,
-    dir: std::path::PathBuf,
-    bytes: u64,
-    has_archive: bool,
-    is_encrypted: bool,
+pub(crate) struct LocalFound {
+    pub(crate) manga: Value,
+    pub(crate) chapters: Vec<Value>,
+    pub(crate) dir: std::path::PathBuf,
+    pub(crate) bytes: u64,
+    pub(crate) has_archive: bool,
+    pub(crate) is_encrypted: bool,
+}
+
+pub(crate) fn local_dir_label(store: &Store) -> String {
+    store
+        .local_dir()
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|s| !s.is_empty())
+        .map(|s| format!("{s}/"))
+        .unwrap_or_else(|| "local/".into())
 }
 
 fn dir_size_capped(dir: &std::path::Path, depth: usize) -> u64 {
@@ -1485,7 +1596,7 @@ fn scan_local_series(local_dir: &std::path::Path) -> Vec<LocalFound> {
     scan_local_series_checked(local_dir).unwrap_or_default()
 }
 
-fn scan_local_series_checked(local_dir: &std::path::Path) -> Result<Vec<LocalFound>, String> {
+pub(crate) fn scan_local_series_checked(local_dir: &std::path::Path) -> Result<Vec<LocalFound>, String> {
     Ok(crate::local::list_series_checked(local_dir)?
         .into_iter()
         .filter_map(|manga| {

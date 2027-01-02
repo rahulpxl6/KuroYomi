@@ -86,6 +86,7 @@ use std::collections::BTreeMap;
                 shift_pages: true,
                 page_gap: 16,
                 sidebar_collapsed: true,
+                side_sources_collapsed: false,
                 panel_width: Some(480.),
                 auto_download: true,
                 auto_by_category: true,

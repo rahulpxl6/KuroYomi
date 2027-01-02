@@ -117,7 +117,13 @@ impl Segmented {
                             cx.new(|_| crate::Tip(t)).into()
                         })
                     }
-                    None => d.child(div().min_w_0().truncate().child(label.clone())),
+                    None => {
+                        let tip = label.clone();
+                        d.child(div().min_w_0().truncate().child(label.clone())).tooltip(move |_, cx| {
+                            let t = tip.clone();
+                            cx.new(|_| crate::Tip(t)).into()
+                        })
+                    }
                 })
                 .when(!on, |d| d.on_click(move |_, window, cx| on_pick(&i, window, cx)));
             match (slide, spots.get(i).copied()) {

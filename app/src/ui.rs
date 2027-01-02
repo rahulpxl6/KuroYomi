@@ -339,8 +339,8 @@ pub fn segmented_style(d: &ResolvedDesign) -> SegmentedStyle {
     let (outer_radius, inner_radius, use_violet) = match d.families.navcontrols {
         Variant::Current => (pill_outer, pill_inner, false),
         Variant::A => (pill_outer, pill_inner, true),
-        Variant::C => (d.radii.ctrl, (d.radii.ctrl - 2.).max(0.), false),
-        Variant::B | Variant::D => (d.radii.ctrl, (d.radii.ctrl - 2.).max(0.), true),
+        Variant::C => (d.radii.ctrl, (d.radii.ctrl - 4.).max(0.), false),
+        Variant::B | Variant::D => (d.radii.ctrl, (d.radii.ctrl - 4.).max(0.), true),
     };
     let (active_bg, active_fg) = if use_violet {
         (theme::accent(), theme::on(theme::accent()))
@@ -613,8 +613,30 @@ pub fn page_header_bar(
     page_header_bar_with(&design::resolved(), title, pill_badge, subtitle, actions)
 }
 
+/// Page header bar with an optional leading control (e.g. back chevron button) aligned to the header row.
+pub fn page_header_bar_leading(
+    leading: Option<AnyElement>,
+    title: &str,
+    pill_badge: Option<(SharedString, StatusTone)>,
+    subtitle: Option<SharedString>,
+    actions: Vec<AnyElement>,
+) -> Div {
+    page_header_bar_with_leading(&design::resolved(), leading, title, pill_badge, subtitle, actions)
+}
+
 pub fn page_header_bar_with(
     r: &ResolvedDesign,
+    title: &str,
+    pill_badge: Option<(SharedString, StatusTone)>,
+    subtitle: Option<SharedString>,
+    actions: Vec<AnyElement>,
+) -> Div {
+    page_header_bar_with_leading(r, None, title, pill_badge, subtitle, actions)
+}
+
+fn page_header_bar_with_leading(
+    r: &ResolvedDesign,
+    leading: Option<AnyElement>,
     title: &str,
     pill_badge: Option<(SharedString, StatusTone)>,
     subtitle: Option<SharedString>,
@@ -663,7 +685,8 @@ pub fn page_header_bar_with(
                     StatusTone::Danger => theme::danger_text(),
                     StatusTone::Ok => theme::success(),
                     StatusTone::Info => theme::info(),
-                    StatusTone::Accent | StatusTone::Neutral => theme::muted(),
+                    StatusTone::Accent => theme::accent_text(),
+                    StatusTone::Neutral => theme::muted(),
                 };
                 meta_row = meta_row.child(div().flex_none().text_color(rgb(color)).child(label));
             }
@@ -738,7 +761,10 @@ pub fn page_header_bar_with(
         .items_center()
         .justify_between()
         .gap(u(if compact { 8. } else { 12. }))
-        .child(left)
+        .child(match leading {
+            Some(el) => div().flex_1().min_w(u(120.)).flex().items_center().gap(u(10.)).child(el).child(left).into_any_element(),
+            None => left.into_any_element(),
+        })
         .when(!actions.is_empty(), |d| {
             d.child(
                 div()
@@ -1333,7 +1359,7 @@ pub fn action_button_compact(id: impl Into<ElementId>, label: impl Into<SharedSt
     button_sized(id, label, tone, BTN_H, 11., 12., ControlState::Normal)
 }
 
-/// Two-step destructive confirm button (`Danger` wash when idle, solid red `DangerSolid` when armed).
+/// Two-step destructive confirm button (neutral `Secondary` when idle, solid red `DangerSolid` when armed).
 pub fn confirm_button(
     id: impl Into<ElementId>,
     idle_label: impl Into<SharedString>,
@@ -1341,7 +1367,7 @@ pub fn confirm_button(
     armed: bool,
 ) -> Stateful<Div> {
     let label = if armed { confirm_label.into() } else { idle_label.into() };
-    let tone = if armed { ButtonTone::DangerSolid } else { ButtonTone::Danger };
+    let tone = if armed { ButtonTone::DangerSolid } else { ButtonTone::Secondary };
     button_sized(id, label, tone, CTRL_H, 14., 13., ControlState::Normal)
 }
 
@@ -1353,8 +1379,13 @@ pub fn confirm_button_compact(
     armed: bool,
 ) -> Stateful<Div> {
     let label = if armed { confirm_label.into() } else { idle_label.into() };
-    let tone = if armed { ButtonTone::DangerSolid } else { ButtonTone::Danger };
+    let tone = if armed { ButtonTone::DangerSolid } else { ButtonTone::Secondary };
     button_sized(id, label, tone, BTN_H, 11., 12., ControlState::Normal)
+}
+
+/// Shared disabled-state helper matching primitive opacity/cursor affordance.
+pub fn disabled<E: Styled + FluentBuilder>(el: E, is_disabled: bool) -> E {
+    el.when(is_disabled, |e| e.opacity(0.45).cursor_default())
 }
 
 fn button_sized(
@@ -2089,7 +2120,7 @@ fn tooltip_box_opt_kbd(label: impl Into<SharedString>, key: Option<&'static str>
             .gap(u(8.))
             .text_size(u(12.))
             .text_color(rgb(theme::text()))
-            .child(div().min_w_0().line_clamp(2).text_ellipsis().child(label.into()))
+            .child(div().min_w_0().child(label.into()))
             .when_some(key.filter(|k| !k.is_empty()), |d, k| d.child(kbd(k))),
         &r,
     )
@@ -2246,11 +2277,13 @@ pub fn modal_header(
                 .id(close_id)
                 .flex_none()
                 .cursor_pointer()
+                .tooltip(|_, cx| cx.new(|_| crate::Tip("Close (Esc)".into())).into())
                 .on_click(on_close)
                 .child(kbd("Esc"))
                 .into_any_element()
         } else {
             icon_button_compact(close_id, "icons/close.svg", ButtonTone::Ghost, ControlState::Normal)
+                .tooltip(|_, cx| cx.new(|_| crate::Tip("Close".into())).into())
                 .on_click(on_close)
                 .into_any_element()
         })
@@ -2696,6 +2729,74 @@ pub fn empty_state(
     div().w_full().pt(u(48.)).flex().justify_center().child(framed)
 }
 
+/// Empty-state card without the default `48px` top offset (for vertically centered containers).
+pub fn empty_state_centered(
+    icon_path: &'static str,
+    title: impl Into<SharedString>,
+    body: impl Into<SharedString>,
+    action: Option<AnyElement>,
+) -> Div {
+    let r = design::resolved();
+    let card = empty_state_card_inner(&r, icon_path, title, body, action);
+    div().w_full().flex().justify_center().child(card)
+}
+
+fn empty_state_card_inner(
+    r: &ResolvedDesign,
+    icon_path: &'static str,
+    title: impl Into<SharedString>,
+    body: impl Into<SharedString>,
+    action: Option<AnyElement>,
+) -> Div {
+    let (dashed, pad_px, fill_alpha) = empty_state_spec(r.families.reader_empty, r.edge_style);
+    let card_bg = if fill_alpha == 0xFF {
+        rgb(theme::surface())
+    } else {
+        theme::with_alpha(theme::surface(), fill_alpha)
+    };
+    let card = div()
+        .w(u(460.))
+        .max_w_full()
+        .p(u(pad_px))
+        .rounded(u(r.radii.card))
+        .bg(card_bg)
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap(u(12.))
+        .child(
+            div()
+                .size(u(40.))
+                .rounded(u(r.radii.btn))
+                .bg(rgb(theme::hover()))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(gpui::svg().path(icon_path).size(u(18.)).text_color(rgb(theme::muted()))),
+        )
+        .child(
+            div()
+                .text_size(u(16.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(theme::text()))
+                .text_center()
+                .child(title.into()),
+        )
+        .child(
+            div()
+                .text_size(u(13.))
+                .text_color(rgb(theme::muted()))
+                .text_center()
+                .child(body.into()),
+        )
+        .when_some(action, |d, el| d.child(div().pt(u(4.)).child(el)));
+    if dashed && r.edge_style != EdgeStyle::SolidFill {
+        card.border_1().border_dashed().border_color(control_border_color(r))
+    } else {
+        apply_surface_rim(card, r, r.radii.card)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2742,7 +2843,7 @@ mod tests {
         let def = DesignSpec::default().resolve();
         let seg_def = segmented_style(&def);
         assert_eq!(seg_def.outer_radius, 8.);
-        assert_eq!(seg_def.inner_radius, 6.);
+        assert_eq!(seg_def.inner_radius, 4.);
         assert_eq!(seg_def.active_bg, theme::accent());
         assert_eq!(seg_def.active_fg, theme::on(theme::accent()));
         assert_eq!(button_radius(&def, CTRL_H), 6.);

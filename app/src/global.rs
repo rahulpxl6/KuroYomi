@@ -109,6 +109,7 @@ pub struct GlobalSearch {
     scroll: ScrollHandle,
     shelves: Vec<ScrollHandle>,
     src_menu_scroll: ScrollHandle,
+    src_menu_filter: Entity<TextInput>,
     src_menu_idx: usize,
     v_band: Cell<(usize, usize)>,
     h_bands: Vec<Cell<(usize, usize)>>,
@@ -223,7 +224,18 @@ impl GlobalSearch {
 
     pub fn new(registry: Entity<Registry>, store: Entity<Store>, cache: Entity<ImageCache>, cx: &mut Context<Self>) -> Self {
         let input = cx.new(|cx| TextInput::new("Search every source…", cx));
+        let src_menu_filter = cx.new(|cx| {
+            let mut t = TextInput::new("Filter sources…", cx);
+            t.icon = false;
+            t.compact = true;
+            t
+        });
         let subs = vec![
+            cx.observe(&src_menu_filter, |this, _, cx| {
+                this.src_menu_idx = 0;
+                this.src_menu_scroll.set_offset(Default::default());
+                cx.notify();
+            }),
             cx.subscribe(&input, |this, input, ev: &InputEvent, cx| {
                 if !matches!(ev, InputEvent::Submit) {
                     return;
@@ -261,6 +273,7 @@ impl GlobalSearch {
             scroll: ScrollHandle::new(),
             shelves: vec![],
             src_menu_scroll: ScrollHandle::new(),
+            src_menu_filter,
             src_menu_idx: 0,
             v_band: Cell::new((0, 0)),
             h_bands: vec![],
@@ -600,7 +613,7 @@ impl GlobalSearch {
                                     div()
                                         .absolute()
                                         .top(u(8.))
-                                        .left(u(34.))
+                                        .right(u(8.))
                                         .h(u(22.))
                                         .px(u(6.))
                                         .rounded(u(r.status_badge_radius.min(4.)))
@@ -767,14 +780,15 @@ impl Render for GlobalSearch {
         let failed_count = self.rows.iter().filter(|(_, r)| matches!(r, Results::Failed(e) if e != "Canceled")).count();
         let loading_count = self.rows.len().saturating_sub(done);
         let streaming = loading_count > 0;
+        let src_word = |n: usize| if n == 1 { "source" } else { "sources" };
         let note = if self.query.is_empty() {
             String::new()
         } else if streaming {
-            format!("“{}” · {done} of {} sources", self.query, self.rows.len())
+            format!("“{}” · {done} of {} {}", self.query, self.rows.len(), src_word(self.rows.len()))
         } else if failed_count > 0 {
-            format!("“{}” · {} sources · {failed_count} failed", self.query, self.rows.len())
+            format!("“{}” · {} {} · {failed_count} failed", self.query, self.rows.len(), src_word(self.rows.len()))
         } else {
-            format!("“{}” · {} sources", self.query, self.rows.len())
+            format!("“{}” · {} {}", self.query, self.rows.len(), src_word(self.rows.len()))
         };
         let mut type_counts = [0usize; 5];
         let mut untagged_items = 0usize;
@@ -826,11 +840,34 @@ impl Render for GlobalSearch {
                 crate::design::Variant::D => 94. + (18. * ps).round(),
                 crate::design::Variant::Current => 90. + (8. * ps).round(),
             };
-        let header_wrap_pad = if view_w < 920. { 40. } else { 0. };
+        let header_wrap_pad = if view_w < 720. {
+            80.
+        } else if view_w < 920. {
+            40.
+        } else {
+            0.
+        };
+        let recent_h = if !self.recent.is_empty() && !self.query.is_empty() {
+            if view_w < 780. { 72. } else { 42. }
+        } else {
+            0.
+        };
+        let type_h = if !self.query.is_empty() {
+            if view_w < 760. { 68. } else { 40. }
+        } else {
+            0.
+        };
+        let fail_h = if !streaming && (self.has_results || ct != ContentType::All) && failed_count > 0 {
+            26.
+        } else {
+            0.
+        };
         let header_offset = 148.
             + header_wrap_pad
             + if streaming { 34. } else { 0. }
-            + if !self.recent.is_empty() && !self.query.is_empty() { 42. } else { 0. };
+            + recent_h
+            + type_h
+            + fail_h;
         let mut cursor = header_offset;
         let mut row_ranges: Vec<(f32, f32)> = Vec::with_capacity(order.len());
         for &i in &order {
@@ -909,12 +946,24 @@ impl Render for GlobalSearch {
                     })),
             )
             .when(self.source_menu_open, |d| {
+                const SRC_MENU_ROW_H: f32 = 28.;
+                const SRC_MENU_STRIDE: f32 = 30.;
                 let r_gs = crate::design::resolved();
+                let needle = self.src_menu_filter.read(cx).text.trim().to_lowercase();
+                let filtered_menu_srcs: Vec<(String, String, String)> = all_src_list
+                    .into_iter()
+                    .filter(|(_, sname, slang)| {
+                        needle.is_empty()
+                            || sname.to_lowercase().contains(&needle)
+                            || crate::registry::lang_label(slang).to_lowercase().contains(&needle)
+                    })
+                    .collect();
                 let menu_inner = div()
                     .id("gs-src-menu")
                     .w(u(240.))
-                    .max_h(u(300.))
+                    .max_h(u(260.))
                     .overflow_y_scroll()
+                    .on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
                     .restrict_scroll_to_axis()
                     .track_scroll(&self.src_menu_scroll)
                     .p(u(5.))
@@ -922,7 +971,10 @@ impl Render for GlobalSearch {
                     .flex()
                     .flex_col()
                     .gap(u(2.))
-                    .children(all_src_list.into_iter().enumerate().map(|(oi, (sid, sname, slang))| {
+                    .when(filtered_menu_srcs.is_empty(), |d| {
+                        d.child(div().px(u(10.)).py(u(8.)).text_size(u(12.)).text_color(rgb(theme::muted())).child("No matching sources."))
+                    })
+                    .children(filtered_menu_srcs.into_iter().enumerate().map(|(oi, (sid, sname, slang))| {
                         let on = self.single_source.as_deref() == Some(sid.as_str());
                         let kbd_hi = oi == active_menu_idx;
                         let dup_name = name_counts.get(&sname.to_ascii_lowercase()).copied().unwrap_or(0) > 1;
@@ -935,9 +987,11 @@ impl Render for GlobalSearch {
                         let opt_id = SharedString::from(format!("gs-src-opt-{sid}"));
                         div()
                             .id(opt_id)
+                            .h(u(SRC_MENU_ROW_H))
+                            .flex()
+                            .items_center()
                             .min_w_0()
                             .px(u(10.))
-                            .py(u(6.))
                             .rounded(u(r_gs.radii.btn))
                             .text_size(u(12.5))
                             .cursor_pointer()
@@ -952,6 +1006,7 @@ impl Render for GlobalSearch {
                                     reg.browsable(this.store.read(cx)).iter().any(|s| s.id == sid)
                                 };
                                 this.source_menu_open = false;
+                                this.src_menu_filter.update(cx, |t, cx| t.set_text(String::new(), cx));
                                 if still_valid {
                                     this.single_source = Some(sid.clone());
                                     this.pinned_only = false;
@@ -964,13 +1019,13 @@ impl Render for GlobalSearch {
                                 cx.notify();
                             }))
                     }));
+                let _ = SRC_MENU_STRIDE;
                 let menu = crate::ui::apply_overlay_rim_stateful(
                     div()
                         .id("gs-src-menu-wrap")
                         .relative()
                         .mt(u(4.))
                         .w(u(240.))
-                        .max_h(u(300.))
                         .rounded(u(r_gs.radii.ctrl))
                         .bg(rgb(theme::surface()))
                         .shadow_lg()
@@ -979,8 +1034,10 @@ impl Render for GlobalSearch {
                     &r_gs,
                 )
                     .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(menu_inner)
-                    .child(crate::scrollbar("gs-src-menu-scroll", self.src_menu_scroll.clone()));
+                    .flex()
+                    .flex_col()
+                    .child(div().p(u(6.)).border_b_1().border_color(rgb(theme::rule())).child(self.src_menu_filter.clone()))
+                    .child(div().relative().child(menu_inner).child(crate::scrollbar("gs-src-menu-scroll", self.src_menu_scroll.clone())));
                 d.child(div().absolute().left_0().top(u(34.)).child(gpui::deferred(gpui::anchored().anchor(gpui::Anchor::TopLeft).snap_to_window_with_margin(u(8.)).child(menu)).with_priority(3)))
             });
         let scope_chips = div()
@@ -1148,12 +1205,18 @@ impl Render for GlobalSearch {
                 )
             })
             .when(!streaming && (self.has_results || ct != ContentType::All) && failed_count > 0, |d| {
+                let hint = match (self.has_results, ct != ContentType::All) {
+                    (true, true) => "turn off Has results and select All types to see details.",
+                    (true, false) => "turn off Has results to see details.",
+                    (false, true) => "select All types to see details.",
+                    (false, false) => "",
+                };
                 d.child(
                     div()
                         .pt(u(8.))
                         .text_size(u(12.))
                         .text_color(rgb(theme::danger_text()))
-                        .child(format!("{failed_count} source{} failed — turn off Has results to see details.", if failed_count == 1 { "" } else { "s" })),
+                        .child(format!("{failed_count} {} failed — {hint}", src_word(failed_count))),
                 )
             })
             .when(!recent.is_empty() && !self.query.is_empty(), |d| {
@@ -1183,9 +1246,9 @@ impl Render for GlobalSearch {
                 let target_label = if let Some(name) = single_name {
                     name
                 } else if effective_pinned_only {
-                    format!("{pinned_count} pinned sources")
+                    format!("{pinned_count} pinned {}", src_word(pinned_count))
                 } else {
-                    format!("{total_sources} enabled sources")
+                    format!("{total_sources} enabled {}", src_word(total_sources))
                 };
                 let recent_block = (!recent.is_empty()).then(|| {
                     div()
@@ -1265,33 +1328,48 @@ impl Render for GlobalSearch {
             .relative()
             .size_full()
             .capture_key_down(cx.listener(move |this, ev: &gpui::KeyDownEvent, _, cx| {
-                if !this.source_menu_open || src_list_for_kbd.is_empty() {
+                if !this.source_menu_open {
                     return;
                 }
+                let needle = this.src_menu_filter.read(cx).text.trim().to_lowercase();
+                let filtered_kbd: Vec<(String, String, String)> = src_list_for_kbd
+                    .iter()
+                    .filter(|(_, sname, slang)| {
+                        needle.is_empty()
+                            || sname.to_lowercase().contains(&needle)
+                            || crate::registry::lang_label(slang).to_lowercase().contains(&needle)
+                    })
+                    .cloned()
+                    .collect();
+                if filtered_kbd.is_empty() {
+                    return;
+                }
+                let z = crate::zoom().max(0.1);
                 match ev.keystroke.key.as_str() {
                     "down" => {
-                        this.src_menu_idx = (this.src_menu_idx.min(src_list_for_kbd.len() - 1) + 1).min(src_list_for_kbd.len() - 1);
+                        this.src_menu_idx = (this.src_menu_idx.min(filtered_kbd.len() - 1) + 1).min(filtered_kbd.len() - 1);
                         let row_y = this.src_menu_idx as f32 * 30.;
-                        let cur_y = (-f32::from(this.src_menu_scroll.offset().y) / crate::zoom()).max(0.);
-                        if row_y + 30. > cur_y + 280. {
-                            this.src_menu_scroll.set_offset(gpui::point(gpui::px(0.), gpui::px(-(row_y + 30. - 280.) * crate::zoom())));
+                        let cur_y = (-f32::from(this.src_menu_scroll.offset().y) / z).max(0.);
+                        if row_y + 30. > cur_y + 250. {
+                            this.src_menu_scroll.set_offset(gpui::point(gpui::px(0.), gpui::px(-(row_y + 30. - 250.) * z)));
                         }
                         cx.stop_propagation();
                         cx.notify();
                     }
                     "up" => {
-                        this.src_menu_idx = this.src_menu_idx.min(src_list_for_kbd.len() - 1).saturating_sub(1);
+                        this.src_menu_idx = this.src_menu_idx.min(filtered_kbd.len() - 1).saturating_sub(1);
                         let row_y = this.src_menu_idx as f32 * 30.;
-                        let cur_y = (-f32::from(this.src_menu_scroll.offset().y) / crate::zoom()).max(0.);
+                        let cur_y = (-f32::from(this.src_menu_scroll.offset().y) / z).max(0.);
                         if row_y < cur_y {
-                            this.src_menu_scroll.set_offset(gpui::point(gpui::px(0.), gpui::px(-row_y * crate::zoom())));
+                            this.src_menu_scroll.set_offset(gpui::point(gpui::px(0.), gpui::px(-row_y * z)));
                         }
                         cx.stop_propagation();
                         cx.notify();
                     }
                     "enter" => {
-                        if let Some((sid, _, _)) = src_list_for_kbd.get(this.src_menu_idx) {
+                        if let Some((sid, _, _)) = filtered_kbd.get(this.src_menu_idx) {
                             this.source_menu_open = false;
+                            this.src_menu_filter.update(cx, |t, cx| t.set_text(String::new(), cx));
                             this.single_source = Some(sid.clone());
                             this.pinned_only = false;
                             let q = this.query.clone();

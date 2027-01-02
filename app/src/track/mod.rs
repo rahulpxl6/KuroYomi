@@ -517,6 +517,20 @@ pub enum ScoreScale {
     },
 }
 
+/// Normalizes a tracker score to a `0..=10` scale matching `score_scale` for cross-tracker averaging.
+pub fn normalized_score_10(tracker: i64, score: f32) -> Option<f32> {
+    if !score.is_finite() || score <= 0. {
+        return None;
+    }
+    let max = match tracker {
+        ANILIST | MANGABAKA => 100.,
+        KITSU => 20.,
+        MAL | MANGAUPDATES | SHIKIMORI | BANGUMI | HIKKA | COMICK => 10.,
+        _ => return None,
+    };
+    (score <= max).then(|| score * 10. / max)
+}
+
 pub fn score_scale(tracker: i64, format: &str) -> ScoreScale {
     match tracker {
         MAL => ScoreScale::Chips(vec![

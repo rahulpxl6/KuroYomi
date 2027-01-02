@@ -573,8 +573,9 @@ impl Browse {
                         .child(title.clone()),
                 )
         });
+        let card_grp = SharedString::from(format!("browse-card-{murl_id}"));
         ui::series_card_frame(SharedString::from(format!("card-{murl_id}")), &r)
-            .group("browse-card")
+            .group(card_grp.clone())
             .when(framed, |d| d.hover(|s| s.bg(rgb(theme::hover()))))
             .on_mouse_down(gpui::MouseButton::Right, cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
                 if let Some(source) = this.source.clone() {
@@ -601,8 +602,8 @@ impl Browse {
                         d.child(
                             div()
                                 .id(SharedString::from(format!("quick-add-{murl_id}")))
-                                .invisible()
-                                .group_hover("browse-card", |s| s.visible())
+                                .when(!in_lib, |b| b.opacity(0.0).group_hover(card_grp.clone(), |s| s.opacity(1.0)))
+                                .when(in_lib, |b| b.opacity(0.95).group_hover(card_grp.clone(), |s| s.opacity(1.0)))
                                 .absolute()
                                 .top(u(8.))
                                 .right(u(8.))
@@ -640,6 +641,8 @@ impl Browse {
                                         this.store.update(cx, |store, cx| store.remove_from_library(&s.id, url, cx));
                                     } else if !exists {
                                         crate::menu::request_add(s, m, None, cx);
+                                    } else {
+                                        this.status = "Already in library (hidden by active filter).".into();
                                     }
                                     cx.notify();
                                 })),
@@ -908,12 +911,11 @@ impl Render for Browse {
         );
         if self.source.is_some() {
             let n = active_filters + usize::from(hide);
-            let label = if self.filters_error.is_some() && n == 0 {
-                "Filters !".into()
-            } else if n > 0 {
-                format!("Filters · {n}")
-            } else {
-                "Filters".into()
+            let label = match (self.filters_error.is_some(), n > 0) {
+                (true, true) => format!("Filters · {n} !"),
+                (true, false) => "Filters !".into(),
+                (false, true) => format!("Filters · {n}"),
+                (false, false) => "Filters".into(),
             };
             actions.push(
                 segment("filters", label, self.filters_open || n > 0)
@@ -979,16 +981,7 @@ impl Render for Browse {
                     .w_full()
                     .px(u(PAD))
                     .pt(u(ui::TOP_PAD))
-                    .flex()
-                    .items_start()
-                    .gap(u(8.))
-                    .child(div().pt(u(2.)).child(back_btn))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(ui::page_header_bar(&title, None, note_opt, actions)),
-                    ),
+                    .child(ui::page_header_bar_leading(Some(back_btn.into_any_element()), &title, None, note_opt, actions)),
             )
             .when(self.failed && !broken, |d| {
                 d.child(
@@ -1049,17 +1042,16 @@ impl Render for Browse {
                             .pb(u(12.))
                             .border_b_1()
                             .border_color(rgb(theme::rule()))
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(u(8.))
-                            .child(div().min_w_0().truncate().text_size(u(17.)).font_weight(FontWeight::SEMIBOLD).child("Saved searches"))
-                            .child(ui::action_button_compact("ss-close", "Close", ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
-                                this.saved_open = false;
-                                this.confirm_del_preset = None;
-                                this.confirm_del_preset_task = None;
-                                cx.notify();
-                            }))),
+                            .child(ui::modal_header(
+                                "Saved searches",
+                                "ss-close",
+                                cx.listener(|this, _, _, cx| {
+                                    this.saved_open = false;
+                                    this.confirm_del_preset = None;
+                                    this.confirm_del_preset_task = None;
+                                    cx.notify();
+                                }),
+                            )),
                     )
                     .child(
                         div()
@@ -1158,7 +1150,7 @@ impl Render for Browse {
                                                             .cursor_pointer()
                                                             .hover(|s| s.bg(rgb(theme::hover())))
                                                             .tooltip(|_, cx| cx.new(|_| crate::Tip("Delete preset".into())).into())
-                                                            .child(gpui::svg().path("icons/close.svg").size(u(12.)).text_color(rgb(theme::muted())))
+                                                            .child(gpui::svg().path("icons/trash.svg").size(u(12.)).text_color(rgb(theme::muted())))
                                                             .into_any_element()
                                                     }),
                                             )
@@ -1191,10 +1183,14 @@ impl Render for Browse {
                     .justify_end()
                     .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, _, _, cx| {
                         this.saved_open = false;
+                        this.confirm_del_preset = None;
+                        this.confirm_del_preset_task = None;
                         cx.notify();
                     }))
                     .on_mouse_down(gpui::MouseButton::Right, cx.listener(|this, _, _, cx| {
                         this.saved_open = false;
+                        this.confirm_del_preset = None;
+                        this.confirm_del_preset_task = None;
                         cx.notify();
                     }))
                     .child(panel)

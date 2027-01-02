@@ -14,9 +14,12 @@ impl Root {
         }
         let ext_updates = self.registry.read(cx).visible_update_count(self.store.read(cx));
         let note: Option<SharedString> = match self.browse_sub {
-            BrowseSub::Sources => Some(format!("{} sources", self.registry.read(cx).browsable(self.store.read(cx)).len()).into()),
+            BrowseSub::Sources => {
+                let n = self.registry.read(cx).browsable(self.store.read(cx)).len();
+                Some(format!("{} {}", stats::fmt_num(n as u64), if n == 1 { "source" } else { "sources" }).into())
+            }
             BrowseSub::Extensions if ext_updates == 1 => Some("1 update".into()),
-            BrowseSub::Extensions if ext_updates > 1 => Some(format!("{ext_updates} updates").into()),
+            BrowseSub::Extensions if ext_updates > 1 => Some(format!("{} updates", stats::fmt_num(ext_updates as u64)).into()),
             BrowseSub::Extensions => None,
             BrowseSub::Migrate => Some(self.sources_view.read(cx).migrate_subtitle(cx)),
         };
@@ -47,7 +50,7 @@ impl Root {
                     .cursor_pointer()
                     .tooltip(|_, cx| cx.new(|_| Tip("Open Extensions to update".into())).into())
                     .child(ui::status_pill(
-                        format!("{ext_updates} ext {}", if ext_updates == 1 { "update" } else { "updates" }),
+                        format!("{} ext {}", stats::fmt_num(ext_updates as u64), if ext_updates == 1 { "update" } else { "updates" }),
                         ui::StatusTone::Accent,
                     ))
                     .on_click(cx.listener(|this, _, window, cx| this.show(Tab::Extensions, window, cx)))
@@ -105,15 +108,15 @@ impl Root {
         let on_queue = self.downloads_sub == DownloadsSub::Queue;
         let note = match (self.downloads_sub, active) {
             (DownloadsSub::Queue, 0) => None,
-            (DownloadsSub::Queue, a) => Some(format!("{a} in queue").into()),
+            (DownloadsSub::Queue, a) => Some(format!("{} in queue", stats::fmt_num(a as u64)).into()),
             (DownloadsSub::Downloaded, _) => None,
         };
         let badge = if on_queue && paused && failed > 0 {
-            Some((format!("{failed} failed · Paused").into(), ui::StatusTone::Danger))
+            Some((format!("{} failed · Paused", stats::fmt_num(failed as u64)).into(), ui::StatusTone::Danger))
         } else if on_queue && paused {
             Some(("Paused".into(), ui::StatusTone::Warn))
         } else if on_queue && failed > 0 {
-            Some((format!("{failed} failed").into(), ui::StatusTone::Danger))
+            Some((format!("{} failed", stats::fmt_num(failed as u64)).into(), ui::StatusTone::Danger))
         } else {
             None
         };
@@ -328,7 +331,14 @@ impl Root {
             .on_action(cx.listener(|this, _: &ShowStats, window, cx| if !this.locked { this.show(Tab::Stats, window, cx) }))
             .on_action(cx.listener(|this, _: &ShowGlobalSearch, window, cx| if !this.locked { this.show(Tab::Search, window, cx) }))
             .on_action(cx.listener(|this, _: &ShowSettings, window, cx| if !this.locked { this.show(Tab::Settings, window, cx) }))
-            .on_action(cx.listener(|this, _: &ShowShortcuts, _, cx| if !this.locked { this.open_shortcuts(cx) }))
+            .on_action(cx.listener(|this, _: &ShowShortcuts, window, cx| {
+                if !this.locked {
+                    if this.palette.is_some() {
+                        this.close_palette(window, cx);
+                    }
+                    this.open_shortcuts(cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &Search, window, cx| {
                 if this.locked {
                     return;
@@ -644,7 +654,7 @@ impl Root {
                                             .child(note),
                                     )
                                     .child(
-                                        ui::action_button_compact("legacy-data-dismiss", "Dismiss", ui::ButtonTone::Secondary)
+                                        ui::action_button_compact("legacy-data-dismiss", "Dismiss", ui::ButtonTone::Ghost)
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.legacy_data_notice = None;
                                                 cx.notify();
@@ -667,7 +677,7 @@ impl Root {
                     let label = if count == 1 {
                         "1 extension update available".to_string()
                     } else {
-                        format!("{count} extension updates available")
+                        format!("{} extension updates available", stats::fmt_num(count as u64))
                     };
                     let store_dismiss = self.store.clone();
                     d.child(
@@ -700,23 +710,9 @@ impl Root {
                                 .on_click(cx.listener(|this, _, window, cx| this.show(Tab::Extensions, window, cx))),
                         )
                         .child(
-                            div()
-                                .id("ext-update-hide")
-                                .group("ext-update-hide-g")
+                            ui::icon_button_compact("ext-update-hide", "icons/close.svg", ui::ButtonTone::Ghost, ui::ControlState::Normal)
                                 .size(u(24.))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .rounded(u(d_spec.radii.pill))
-                                .cursor_pointer()
-                                .hover(|s| s.bg(rgb(theme::hover())))
-                                .child(
-                                    gpui::svg()
-                                        .path("icons/close.svg")
-                                        .size(u(12.))
-                                        .text_color(rgb(theme::faint()))
-                                        .group_hover("ext-update-hide-g", |s| s.text_color(rgb(theme::text()))),
-                                )
+                                .tooltip(|_, cx| cx.new(|_| Tip("Dismiss".into())).into())
                                 .on_click(move |_, _, cx| {
                                     let sig = sig.clone();
                                     store_dismiss.update(cx, |s, cx| s.edit_prefs(cx, |p| p.dismissed_ext_update = sig.clone()));
@@ -769,19 +765,12 @@ impl Root {
                                         .font_family(fonts::mono())
                                         .text_size(u(11.5))
                                         .text_color(rgb(theme::text()))
-                                        .child(format!("Updating {done}/{total}")),
+                                        .child(format!("Updating {}/{}", stats::fmt_num(done as u64), stats::fmt_num(total as u64))),
                                 )
                                 .child(
-                                    div()
-                                        .id("global-update-stop")
+                                    ui::icon_button_compact("global-update-stop", "icons/close.svg", ui::ButtonTone::Ghost, ui::ControlState::Normal)
                                         .size(u(24.))
-                                        .rounded(u(d_spec.radii.pill))
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .cursor_pointer()
-                                        .hover(|s| s.bg(rgb(theme::hover())))
-                                        .child(gpui::svg().path("icons/close.svg").size(u(12.)).text_color(rgb(theme::muted())))
+                                        .tooltip(|_, cx| cx.new(|_| Tip("Stop update check".into())).into())
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             cx.stop_propagation();
                                             this.library.update(cx, |l, cx| l.cancel_updates(cx));

@@ -1245,7 +1245,7 @@ impl Migrate {
 
     /// The old series beside the picked candidate match.
     fn compare(&mut self, with_chapters: bool, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let spare = f32::from(crate::titlebar::viewport(window).height) / crate::zoom() - 665.;
+        let spare = f32::from(crate::titlebar::viewport(window).height) / crate::zoom().max(0.1) - 665.;
         let w = (spare * CARD_W / CARD_H).clamp(104., 145.);
         let h = w * CARD_H / CARD_W;
         let picked = self.picked().map(|(_, source, manga)| (source.clone(), manga.clone()));
@@ -1263,7 +1263,7 @@ impl Migrate {
             };
             half()
                 .child(cover(image, &old_title, w, h, 0))
-                .child(caption(format!("{} · NOW", self.from.source_name.to_uppercase()), theme::muted()))
+                .child(caption("now", format!("{} · NOW", self.from.source_name.to_uppercase()), theme::muted()))
         };
         let after = match &picked {
             Some((source, manga)) => {
@@ -1279,7 +1279,7 @@ impl Migrate {
                 let title = manga["title"].as_str().unwrap_or("Untitled");
                 half()
                     .child(cover(image, title, w, h, 0))
-                    .child(caption(source.name.to_uppercase(), theme::text()))
+                    .child(caption("then", source.name.to_uppercase(), theme::text()))
             }
             None => half()
                 .child(
@@ -1294,7 +1294,7 @@ impl Migrate {
                             d.bg(ui::solid_fill_control_bg())
                         }),
                 )
-                .child(caption("NOT PICKED".into(), theme::faint())),
+                .child(caption("empty", "NOT PICKED".into(), theme::faint())),
         };
         let (good, title, why) = self.summary(with_chapters);
         let found = self.ready();
@@ -2019,10 +2019,10 @@ fn half() -> gpui::Div {
     div().flex_1().min_w_0().flex().flex_col().gap(u(7.))
 }
 
-fn caption(name: String, color: u32) -> impl IntoElement {
+fn caption(side: &'static str, name: String, color: u32) -> impl IntoElement {
     let tip: SharedString = name.clone().into();
     div()
-        .id(SharedString::from(format!("mig-cap-{name}")))
+        .id(SharedString::from(format!("mig-cap-{side}-{name}")))
         .truncate()
         .font_family(crate::fonts::mono())
         .text_size(u(11.))
@@ -2129,7 +2129,6 @@ impl Render for Migrate {
                 .h(u(26.))
                 .flex()
                 .items_center()
-                .mr(u(-10.))
                 .child(
                     div()
                         .flex_1()
@@ -2220,14 +2219,18 @@ impl Render for Migrate {
                                 .cursor_pointer()
                                 .p(u(4.))
                                 .rounded(u(r_mm.radii.btn))
-                                .when(on && r_mm.edge_style != design::EdgeStyle::SolidFill, |d| {
-                                    d.border_2().border_color(if r_mm.allows_colored_outer_ring {
-                                        theme::with_alpha(
-                                            theme::accent(),
-                                            (r_mm.max_accent_border_alpha * 255.).round() as u8,
-                                        )
+                                .when(r_mm.edge_style != design::EdgeStyle::SolidFill, |d| {
+                                    d.border_2().border_color(if on {
+                                        if r_mm.allows_colored_outer_ring {
+                                            theme::with_alpha(
+                                                theme::accent(),
+                                                (r_mm.max_accent_border_alpha * 255.).round() as u8,
+                                            )
+                                        } else {
+                                            theme::rim_strong()
+                                        }
                                     } else {
-                                        theme::rim_strong()
+                                        gpui::transparent_black().into()
                                     })
                                 })
                                 .when(on && r_mm.edge_style == design::EdgeStyle::SolidFill, |d| {
@@ -2348,13 +2351,15 @@ impl Render for Migrate {
                                 .flex()
                                 .gap(u(12.))
                                 .overflow_x_scroll()
+                                .on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
                                 .restrict_scroll_to_axis()
                                 .track_scroll(&self.targets[t].shelf)
                                 .children(cards),
                         )
                         .when({
-                            let max_x = f32::from(self.targets[t].shelf.max_offset().x) / crate::zoom();
-                            let sx = (-f32::from(self.targets[t].shelf.offset().x) / crate::zoom()).max(0.);
+                            let z = crate::zoom().max(0.1);
+                            let max_x = f32::from(self.targets[t].shelf.max_offset().x) / z;
+                            let sx = (-f32::from(self.targets[t].shelf.offset().x) / z).max(0.);
                             max_x > 0. && sx < max_x - 2.
                         }, |d| {
                             d.child(
@@ -2371,6 +2376,7 @@ impl Render for Migrate {
                                     )),
                             )
                         })
+                        .child(crate::scrollbar::horizontal("mig-results-scroll", self.targets[t].shelf.clone()))
                         .child(back)
                         .child(on)
                         .into_any_element()
@@ -2489,7 +2495,7 @@ impl Render for Migrate {
                     }))
                 })
         });
-        let roomy = crate::content_width(window) / crate::zoom() - 80. >= ROOMY;
+        let roomy = crate::content_width(window) / crate::zoom().max(0.1) - 80. >= ROOMY;
         let compare = (roomy && !self.targets.is_empty()).then(|| self.compare(with_chapters, window, cx));
         let strip = if roomy { None } else { self.strip(with_chapters, cx) };
         let include = div()
@@ -2514,10 +2520,15 @@ impl Render for Migrate {
             .flex()
             .flex_wrap()
             .gap(u(10.))
-            .child(
+            .child(if self.queue.is_empty() {
+                ui::action_button("migrate-cancel", "Cancel", ui::ButtonTone::Secondary)
+                    .on_click(cx.listener(|this, _, _, cx| this.cancel(cx)))
+                    .into_any_element()
+            } else {
                 ui::confirm_button("migrate-cancel", "Cancel", ui::confirm_label("cancel"), cancel_armed)
-                    .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
-            )
+                    .on_click(cx.listener(|this, _, _, cx| this.cancel(cx)))
+                    .into_any_element()
+            })
             .when(!self.queue.is_empty(), |d| {
                 d.child(
                     ui::action_button("migrate-skip", "Skip", ui::ButtonTone::Secondary)

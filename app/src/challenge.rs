@@ -522,8 +522,9 @@ impl Check {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        // Kept drawn off to the side so the page runs at full speed.
+        // Kept drawn off to the side so the page runs at full speed (explicitly muted even for borrowed Extension views).
         crate::webviews::native::keep_running_hidden(&webview);
+        crate::webviews::native::set_muted(&webview, true);
         #[cfg(not(target_os = "linux"))]
         let crop = crate::webviews::native::Crop::new(&webview, window);
         let sign_in = matches!(mode, Mode::SignIn(_));
@@ -1053,7 +1054,7 @@ impl Render for Check {
             match cropped {
                 Some([ax, ay, aw, ah]) => {
                     let view = crate::titlebar::viewport(window);
-                    let bar_h = f32::from(u(84.));
+                    let bar_h = f32::from(u(92.));
                     let bar_gap = f32::from(u(10.));
                     let min_top = f32::from(u(16.));
                     let box_x = left + (f32::from(view.width) - aw) / 2.;
@@ -1105,10 +1106,23 @@ impl Render for Check {
                                                 .flex()
                                                 .items_center()
                                                 .gap(u(6.))
-                                                .child(div().min_w_0().truncate().text_size(u(12.5)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(theme::text())).child(self.title))
+                                                .child({
+                                                    let t_tip: gpui::SharedString = self.title.into();
+                                                    div()
+                                                        .id("check-crop-title")
+                                                        .min_w_0()
+                                                        .truncate()
+                                                        .text_size(u(12.5))
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .text_color(rgb(theme::text()))
+                                                        .tooltip(move |_, cx| cx.new(|_| crate::Tip(t_tip.clone())).into())
+                                                        .child(self.title)
+                                                })
                                                 .when(!host_display.is_empty(), |d| {
+                                                    let h_tip: gpui::SharedString = host_display.clone().into();
                                                     d.child(
                                                         div()
+                                                            .id("check-crop-host")
                                                             .flex_none()
                                                             .flex()
                                                             .items_center()
@@ -1117,6 +1131,7 @@ impl Render for Check {
                                                             .py(u(2.))
                                                             .rounded(u(crate::design::resolved().radii.badge))
                                                             .bg(rgb(theme::bg()))
+                                                            .tooltip(move |_, cx| cx.new(|_| crate::Tip(h_tip.clone())).into())
                                                             .child(
                                                                 gpui::svg()
                                                                     .path(if is_https { "icons/lock.svg" } else { "icons/globe.svg" })
@@ -1142,26 +1157,50 @@ impl Render for Check {
                                                 .items_center()
                                                 .gap(u(6.))
                                                 .when(err_msg.is_some() && !self.url.is_empty(), |bar| {
-                                                    bar.child(ui::action_button_compact("check-crop-retry", "Retry", ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
-                                                        if crate::webviews::is_allowed_webview_url(&this.url) {
-                                                            this.load_error = None;
-                                                            let _ = this.webview.load_url(&this.url);
-                                                            cx.notify();
-                                                        }
-                                                    })))
+                                                    bar.child(
+                                                        ui::action_button_compact("check-crop-retry", "Retry", ui::ButtonTone::Secondary)
+                                                            .tooltip(|_, cx| cx.new(|_| crate::Tip("Reload verification page".into())).into())
+                                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                                if crate::webviews::is_allowed_webview_url(&this.url) {
+                                                                    this.load_error = None;
+                                                                    let _ = this.webview.load_url(&this.url);
+                                                                    cx.notify();
+                                                                }
+                                                            })),
+                                                    )
                                                 })
-                                                .child(ui::action_button_compact("check-crop-close", "Close", ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| this.close(cx)))),
+                                                .child(if ui::modal_uses_esc_cap(&crate::design::resolved()) {
+                                                    div()
+                                                        .id("check-crop-close")
+                                                        .flex_none()
+                                                        .cursor_pointer()
+                                                        .tooltip(|_, cx| cx.new(|_| crate::Tip("Close (Esc)".into())).into())
+                                                        .on_click(cx.listener(|this, _, _, cx| this.close(cx)))
+                                                        .child(ui::kbd("Esc"))
+                                                        .into_any_element()
+                                                } else {
+                                                    ui::icon_button_compact("check-crop-close", "icons/close.svg", ui::ButtonTone::Ghost, ui::ControlState::Normal)
+                                                        .tooltip(|_, cx| cx.new(|_| crate::Tip("Close (Esc)".into())).into())
+                                                        .on_click(cx.listener(|this, _, _, cx| this.close(cx)))
+                                                        .into_any_element()
+                                                }),
                                         ),
                                 )
-                                .child(
+                                .child({
+                                    let hint_txt: gpui::SharedString = err_msg.clone().unwrap_or_else(|| {
+                                        "Complete the verification above · Esc or click outside to close".into()
+                                    }).into();
+                                    let err_tip = err_msg.clone().map(gpui::SharedString::from);
                                     div()
+                                        .id("check-crop-msg")
                                         .w_full()
                                         .text_size(u(11.))
                                         .text_color(rgb(if err_msg.is_some() { theme::danger_text() } else { theme::muted() }))
                                         .line_clamp(2)
                                         .text_ellipsis()
-                                        .child(err_msg.clone().unwrap_or_else(|| "Click the checkbox · Esc or click outside to close".into())),
-                                ),
+                                        .when_some(err_tip, |d, t| d.tooltip(move |_, cx| cx.new(|_| crate::Tip(t.clone())).into()))
+                                        .child(hint_txt)
+                                }),
                         );
                     #[cfg(target_os = "linux")]
                     let outside = outside.child(self.drawn_widget((box_x.round(), box_y.round()), (left, top), [ax, ay, aw, ah], cx));
@@ -1178,6 +1217,9 @@ impl Render for Check {
             let r_ck = crate::design::resolved();
             let bottom_px = self.banner_bottom.get().unwrap_or(if crate::update::pending(self.store.read(cx)).is_some() { 20. + 52. } else { 20. });
             let elapsed_lbl = format_elapsed(self.started.elapsed().as_secs());
+            let vp_w = f32::from(crate::titlebar::viewport(window).width);
+            let pill_max_w = (vp_w - f32::from(u(40.))).max(0.).min(f32::from(u(460.)));
+            let site_tip: gpui::SharedString = format!("Checking {}…", self.site).into();
             return crate::ui::apply_overlay_rim_stateful(
                 div()
                     .id("check-pill")
@@ -1185,11 +1227,11 @@ impl Render for Check {
                     .absolute()
                     .bottom(u(bottom_px))
                     .right(u(20.))
-                    .max_w(u(460.))
+                    .max_w(px(pill_max_w))
                     .h(u(40.))
-                    .pl(u(14.))
+                    .pl(u(10.))
                     .pr(u(8.))
-                    .gap(u(8.))
+                    .gap(u(6.))
                     .flex()
                     .items_center()
                     .rounded(u(r_ck.radii.ctrl))
@@ -1199,7 +1241,14 @@ impl Render for Check {
             )
                 .text_size(u(13.))
                 .text_color(rgb(theme::muted()))
-                .child(div().min_w_0().truncate().child(format!("Checking {}…", self.site)))
+                .child(
+                    div()
+                        .id("check-pill-site")
+                        .min_w_0()
+                        .truncate()
+                        .tooltip(move |_, cx| cx.new(|_| crate::Tip(site_tip.clone())).into())
+                        .child(format!("Checking {}…", self.site)),
+                )
                 .child(
                     div()
                         .flex_none()
@@ -1208,24 +1257,36 @@ impl Render for Check {
                         .text_color(rgb(theme::faint()))
                         .child(elapsed_lbl),
                 )
-                .child(ui::action_button_compact("check-show", "Show now", ui::ButtonTone::Secondary).flex_none().on_click(cx.listener(|this, _, _, cx| {
-                    this.shown = true;
-                    cx.notify();
-                })))
-                .child(ui::action_button_compact("check-pill-cancel", "Cancel", ui::ButtonTone::Ghost).flex_none().on_click(cx.listener(|this, _, _, cx| {
-                    this.close(cx);
-                })))
+                .child(
+                    ui::action_button_compact("check-show", "Show now", ui::ButtonTone::Secondary)
+                        .flex_none()
+                        .tooltip(|_, cx| cx.new(|_| crate::Tip("Open verification window".into())).into())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.shown = true;
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    ui::action_button_compact("check-pill-cancel", "Cancel", ui::ButtonTone::Ghost)
+                        .flex_none()
+                        .tooltip(|_, cx| cx.new(|_| crate::Tip("Cancel verification".into())).into())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.close(cx);
+                        })),
+                )
                 .into_any_element();
         }
         let muted_now = self.muted;
         let show_mute = self.sign_in;
         let show_incog = self.incognito;
+        let r_card = crate::design::resolved();
+        let scrim_alpha = if r_card.families.modals == crate::design::Variant::B { 0x40 } else { 0x8C };
         div()
             .id("check-scrim")
             .occlude()
             .absolute()
             .inset_0()
-            .bg(theme::scrim(0x8C))
+            .bg(theme::scrim(scrim_alpha))
             .flex()
             .items_center()
             .justify_center()
@@ -1239,12 +1300,15 @@ impl Render for Check {
                         .flex()
                         .flex_col()
                         .bg(rgb(theme::surface()))
-                        .rounded(u(crate::design::resolved().radii.card))
+                        .rounded(u(r_card.radii.card))
                         .shadow_lg()
                         .overflow_hidden()
                         .on_click(|_, _, cx| cx.stop_propagation()),
-                    &crate::design::resolved(),
+                    &r_card,
                 )
+                    .when(r_card.edge_style == crate::design::EdgeStyle::TopSpecular, |d| {
+                        d.relative().child(ui::top_specular_bar_inset(&r_card, theme::is_light(), r_card.radii.card))
+                    })
                     .child(
                         div()
                             .h(px(head))
@@ -1262,20 +1326,50 @@ impl Render for Check {
                                     .flex()
                                     .items_center()
                                     .gap(u(8.))
-                                    .child(div().flex_1().min_w_0().truncate().text_size(u(16.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(theme::text())).child(self.title))
+                                    .child({
+                                        let card_title_tip: gpui::SharedString = self.title.into();
+                                        div()
+                                            .id("check-card-title")
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_size(u(16.))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(rgb(theme::text()))
+                                            .tooltip(move |_, cx| cx.new(|_| crate::Tip(card_title_tip.clone())).into())
+                                            .child(self.title)
+                                    })
                                     .when(show_incog, |d| d.child(ui::status_pill("Incognito · session only", ui::StatusTone::Neutral)))
                                     .when(show_mute, |d| {
-                                        d.child(ui::action_button_compact(
-                                            "check-mute",
-                                            if muted_now { "Unmute" } else { "Mute" },
-                                            ui::ButtonTone::Secondary,
-                                        ).on_click(cx.listener(|this, _, _, cx| {
-                                            this.muted = !this.muted;
-                                            crate::webviews::native::set_muted(&this.webview, this.muted);
-                                            cx.notify();
-                                        })))
+                                        d.child(
+                                            ui::action_button_compact(
+                                                "check-mute",
+                                                if muted_now { "Unmute" } else { "Mute" },
+                                                ui::ButtonTone::Secondary,
+                                            )
+                                            .tooltip(move |_, cx| cx.new(|_| crate::Tip(if muted_now { "Unmute browser audio" } else { "Mute browser audio" }.into())).into())
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.muted = !this.muted;
+                                                crate::webviews::native::set_muted(&this.webview, this.muted);
+                                                cx.notify();
+                                            })),
+                                        )
                                     })
-                                    .child(ui::action_button_compact("check-close", "Close", ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| this.close(cx)))),
+                                    .child(if ui::modal_uses_esc_cap(&r_card) {
+                                        div()
+                                            .id("check-close")
+                                            .flex_none()
+                                            .cursor_pointer()
+                                            .tooltip(|_, cx| cx.new(|_| crate::Tip("Close (Esc)".into())).into())
+                                            .on_click(cx.listener(|this, _, _, cx| this.close(cx)))
+                                            .child(ui::kbd("Esc"))
+                                            .into_any_element()
+                                    } else {
+                                        ui::icon_button_compact("check-close", "icons/close.svg", ui::ButtonTone::Ghost, ui::ControlState::Normal)
+                                            .tooltip(|_, cx| cx.new(|_| crate::Tip("Close (Esc)".into())).into())
+                                            .on_click(cx.listener(|this, _, _, cx| this.close(cx)))
+                                            .into_any_element()
+                                    }),
                             )
                             .when(show_domain_bar, |d| {
                                 let full_url: gpui::SharedString = if self.url.is_empty() { domain_label.clone() } else { self.url.clone() }.into();
@@ -1293,8 +1387,9 @@ impl Render for Check {
                                         .px(u(10.))
                                         .rounded(u(crate::design::resolved().radii.btn))
                                         .bg(rgb(theme::bg()))
-                                        .border_1()
-                                        .border_color(ui::control_border_color(&crate::design::resolved()))
+                                        .when(r_card.edge_style != crate::design::EdgeStyle::SolidFill, |d| {
+                                            d.border_1().border_color(ui::control_border_color(&r_card))
+                                        })
                                         .flex()
                                         .items_center()
                                         .gap(u(7.))
@@ -1335,26 +1430,44 @@ impl Render for Check {
                             }),
                     )
                     .when_some(err_msg, |d, msg| {
+                        let msg_tip: gpui::SharedString = msg.clone().into();
                         d.child(
                             div()
                                 .h(px(err_h))
                                 .flex_none()
                                 .px(u(20.))
                                 .bg(rgb(theme::danger_wash()))
-                                .border_b_1()
-                                .border_color(theme::with_alpha(theme::danger(), 0x55))
+                                .when(
+                                    r_card.edge_style != crate::design::EdgeStyle::SolidFill
+                                        && r_card.allows_colored_outer_ring,
+                                    |d| d.border_b_1().border_color(theme::with_alpha(theme::danger(), 0x55)),
+                                )
                                 .flex()
                                 .items_center()
                                 .gap(u(10.))
-                                .child(div().flex_1().min_w_0().truncate().text_size(u(12.5)).text_color(rgb(theme::danger_text())).child(msg))
+                                .child(
+                                    div()
+                                        .id("check-card-err")
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(u(12.5))
+                                        .text_color(rgb(theme::danger_text()))
+                                        .tooltip(move |_, cx| cx.new(|_| crate::Tip(msg_tip.clone())).into())
+                                        .child(msg),
+                                )
                                 .when(!self.url.is_empty(), |r| {
-                                    r.child(ui::action_button_compact("check-retry", "Retry", ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
-                                        if crate::webviews::is_allowed_webview_url(&this.url) {
-                                            this.load_error = None;
-                                            let _ = this.webview.load_url(&this.url);
-                                            cx.notify();
-                                        }
-                                    })))
+                                    r.child(
+                                        ui::action_button_compact("check-retry", "Retry", ui::ButtonTone::Secondary)
+                                            .tooltip(|_, cx| cx.new(|_| crate::Tip("Reload verification page".into())).into())
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                if crate::webviews::is_allowed_webview_url(&this.url) {
+                                                    this.load_error = None;
+                                                    let _ = this.webview.load_url(&this.url);
+                                                    cx.notify();
+                                                }
+                                            })),
+                                    )
                                 }),
                         )
                     }),

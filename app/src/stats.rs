@@ -189,9 +189,12 @@ pub struct Summary {
     pub status_counts: Vec<(&'static str, usize)>,
     pub category_counts: Vec<(String, usize)>,
     pub category_filters: Vec<i64>,
+    pub categories_more: usize,
     pub top_genres: Vec<(String, usize)>,
+    pub genres_more: usize,
     pub top_sources: Vec<(String, usize)>,
     pub top_source_filters: Vec<String>,
+    pub sources_more: usize,
     pub year_top_genre: Option<String>,
     pub year_top_source: Option<String>,
     pub daily_activity: BTreeMap<String, u64>,
@@ -461,14 +464,8 @@ fn rating(tracks: &[crate::store::Track]) -> Option<f32> {
     let mut total = 0.;
     let mut count = 0;
     for track in tracks {
-        let max = match track.tracker {
-            1 | 7 => 10.,
-            2 | 11 => 100.,
-            3 => 20.,
-            _ => continue,
-        };
-        if track.score > 0. && track.score <= max {
-            total += track.score * 10. / max;
+        if let Some(norm) = crate::track::normalized_score_10(track.tracker, track.score) {
+            total += norm;
             count += 1;
         }
     }
@@ -569,6 +566,7 @@ pub fn summarize_for_year(store: &Store, sessions: &[SessionStat], today_ms: i64
         })
         .collect();
     cat_pairs.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| crate::chapter_num::natural_cmp(&a.1, &b.1)));
+    let categories_more = cat_pairs.len().saturating_sub(8);
     cat_pairs.truncate(8);
     let category_filters: Vec<i64> = cat_pairs.iter().map(|(id, _, _)| *id).collect();
     let category_counts: Vec<(String, usize)> = cat_pairs.into_iter().map(|(_, name, n)| (name, n)).collect();
@@ -720,10 +718,12 @@ pub fn summarize_for_year(store: &Store, sessions: &[SessionStat], today_ms: i64
 
     let mut top_genres: Vec<(String, usize)> = genres.into_values().collect();
     top_genres.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| crate::chapter_num::natural_cmp(&a.0, &b.0)));
+    let genres_more = top_genres.len().saturating_sub(8);
     top_genres.truncate(8);
 
     let mut src_pairs: Vec<(String, String, usize)> = sources.into_iter().map(|(id, (name, cnt))| (id, name, cnt)).collect();
     src_pairs.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| crate::chapter_num::natural_cmp(&a.1, &b.1)));
+    let sources_more = src_pairs.len().saturating_sub(8);
     src_pairs.truncate(8);
     let top_source_filters: Vec<String> = src_pairs.iter().map(|(id, _, _)| id.clone()).collect();
     let top_sources: Vec<(String, usize)> = src_pairs.into_iter().map(|(_, name, cnt)| (name, cnt)).collect();
@@ -760,9 +760,12 @@ pub fn summarize_for_year(store: &Store, sessions: &[SessionStat], today_ms: i64
         ],
         category_counts,
         category_filters,
+        categories_more,
         top_genres,
+        genres_more,
         top_sources,
         top_source_filters,
+        sources_more,
         year_top_genre,
         year_top_source,
         daily_activity,
@@ -826,6 +829,7 @@ fn bar_section(
     title: &'static str,
     items: Vec<(String, usize, Option<LibraryStatFilter>)>,
     color: u32,
+    more_count: usize,
     cx: &mut Context<StatsView>,
 ) -> gpui::Div {
     let r = crate::design::resolved();
@@ -881,7 +885,7 @@ fn bar_section(
                             .text_color(rgb(theme::body()))
                             .child(name),
                     )
-                    .child(div().flex_none().font_family(fonts::mono()).text_size(u(11.5)).text_color(rgb(theme::muted())).child(count.to_string())),
+                    .child(div().flex_none().font_family(fonts::mono()).text_size(u(11.5)).text_color(rgb(theme::muted())).child(fmt_num(count as u64))),
             )
             .child(
                 div()
@@ -893,6 +897,15 @@ fn bar_section(
                     .child(div().h_full().w(gpui::relative(pct)).rounded(u(r.radii.pill)).bg(rgb(color))),
             );
         box_ = box_.child(row);
+    }
+    if more_count > 0 {
+        box_ = box_.child(
+            div()
+                .font_family(fonts::mono())
+                .text_size(u(11.))
+                .text_color(rgb(theme::faint()))
+                .child(format!("+{} more", fmt_num(more_count as u64))),
+        );
     }
     box_
 }
@@ -948,7 +961,7 @@ impl Render for StatsView {
         if self.downloaded_info.is_none() && !self.dl_loading {
             self.dl_loading = true;
             let generation = self.dl_gen;
-                let (hidden_pairs, hidden_src_dirs, safe_src_dirs, hidden_bare_names, hidden_src_ids) = {
+                let (hidden_pairs, hidden_src_dirs, safe_src_dirs, hidden_bare_names, hidden_src_ids, local_dir, hide_local, local_hidden_dirs) = {
                 let store = self.store.read(cx);
                 let reg = self.registry.read(cx);
                 // Match `downloads::source_dir()` verbatim (sanitize the combined `"Name (LANG)"` string).
@@ -1001,7 +1014,19 @@ impl Render for StatsView {
                         }
                     }
                 }
-                (pairs, hidden_dirs, safe_dirs, bare_names, hidden_ids)
+                let local_dir = store.local_dir();
+                let hide_local = store.hides(crate::store::Area::Downloaded, crate::local::SOURCE_ID)
+                    || store.hides(crate::store::Area::Library, crate::local::SOURCE_ID);
+                let mut local_hidden_dirs: std::collections::HashSet<String> = std::collections::HashSet::new();
+                for s in store.all_series() {
+                    if s.source == crate::local::SOURCE_ID
+                        && (!store.is_visible(crate::store::Area::Downloaded, s, false)
+                            || !store.is_visible(crate::store::Area::Library, s, false))
+                    {
+                        local_hidden_dirs.insert(s.url().to_lowercase());
+                    }
+                }
+                (pairs, hidden_dirs, safe_dirs, bare_names, hidden_ids, local_dir, hide_local, local_hidden_dirs)
             };
             cx.spawn(async move |this, cx| {
                 let info = cx
@@ -1038,6 +1063,18 @@ impl Render for StatsView {
                             chs += f.names.len();
                             bytes = bytes.saturating_add(f.bytes);
                         }
+                        if !hide_local
+                            && let Ok(locals) = crate::saved::scan_local_series_checked(&local_dir)
+                        {
+                            for lf in locals {
+                                let url_low = lf.manga["url"].as_str().unwrap_or_default().to_lowercase();
+                                if local_hidden_dirs.contains(&url_low) {
+                                    continue;
+                                }
+                                chs += lf.chapters.len();
+                                bytes = bytes.saturating_add(lf.bytes);
+                            }
+                        }
                         (chs, bytes)
                     })
                     .await;
@@ -1066,7 +1103,7 @@ impl Render for StatsView {
         let recap = compute_recap(self.store.read(cx), &self.sessions_cache, now, self.recap_range, &summary.year_label);
         let top_genre = recap.top_genre.clone().unwrap_or_else(|| "—".into());
         let top_source = recap.top_source.clone().unwrap_or_else(|| "—".into());
-        let active_days_label = format!("{} active {}", recap.days, plural(recap.days as u64, "day", "days"));
+        let active_days_label = format!("{} active {}", fmt_num(recap.days as u64), plural(recap.days as u64, "day", "days"));
         let recap_text = format!(
             "{} {} Recap\n· Library: {} series ({} completed)\n· Chapters read: {} ({} in {})\n· Pages read: {} ({} in {})\n· Time read ({}): {} ({})\n· Longest streak ({}): {}d\n· Top genre ({}): {}\n· Top source ({}): {}",
             crate::ui::APP_NAME,
@@ -1083,7 +1120,7 @@ impl Render for StatsView {
             format_duration(recap.seconds),
             active_days_label,
             recap.range_label,
-            recap.longest_streak,
+            fmt_num(recap.longest_streak as u64),
             recap.range_label,
             top_genre,
             recap.range_label,
@@ -1103,7 +1140,7 @@ impl Render for StatsView {
         let hm_sz = if hm_scroll_mode {
             12.
         } else {
-            ((hm_card_inner_w - 34. - (n_weeks - 1.) * hm_gap) / n_weeks).clamp(10.5, 28.)
+            ((hm_card_inner_w - 34. - (n_weeks - 1.) * hm_gap) / n_weeks).clamp(10.5, 18.)
         };
         let copied = self.recap_copied.is_some();
         let r = crate::design::resolved();
@@ -1113,18 +1150,29 @@ impl Render for StatsView {
             self.hm_last_key = hm_key;
             self.hm_auto_scrolled = false;
         }
-        let mut month_row = div().flex().gap(u(hm_gap));
+        let hm_grid_w = (n_weeks * (hm_sz + hm_gap) - hm_gap).max(1.);
+        let mut month_row = div().w(u(hm_grid_w)).overflow_hidden().flex().gap(u(hm_gap));
         let mut heatmap_cols = div().flex().gap(u(hm_gap));
-        for week in &summary.heatmap_weeks {
+        let n_weeks_usize = summary.heatmap_weeks.len();
+        for (wi, week) in summary.heatmap_weeks.iter().enumerate() {
+            let show_lbl = wi + 2 < n_weeks_usize || !week.month_label.is_empty() && n_weeks_usize <= 4;
             month_row = month_row.child(
                 div()
+                    .relative()
+                    .flex_none()
                     .w(u(hm_sz))
                     .h(u(13.))
-                    .font_family(fonts::mono())
-                    .text_size(u(9.5))
-                    .whitespace_nowrap()
-                    .text_color(rgb(theme::faint()))
-                    .child(week.month_label),
+                    .child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .font_family(fonts::mono())
+                            .text_size(u(9.5))
+                            .whitespace_nowrap()
+                            .text_color(rgb(theme::faint()))
+                            .child(if show_lbl { week.month_label } else { "" }),
+                    ),
             );
             let mut col = div().flex().flex_col().gap(u(hm_gap));
             for slot in &week.cells {
@@ -1174,13 +1222,7 @@ impl Render for StatsView {
         let hm_can_right = hm_max_x > 2. && hm_x < hm_max_x - 2.;
         let hm_left = self.hm_scroll.clone();
         let hm_right = self.hm_scroll.clone();
-        let total_grid_w = (n_weeks * (hm_sz + hm_gap) - hm_gap).max(1.) * crate::zoom();
-        let track_frac = (total_grid_w / (total_grid_w + hm_max_x.max(0.))).clamp(0.12, 1.0);
-        let thumb_start = if hm_max_x > 1. {
-            (hm_x / hm_max_x).clamp(0., 1.) * (1. - track_frac)
-        } else {
-            0.
-        };
+        let hm_sb = self.hm_scroll.clone();
         let heatmap = div()
             .w_full()
             .min_w_0()
@@ -1233,6 +1275,7 @@ impl Render for StatsView {
                                             gpui::linear_color_stop(theme::with_alpha(theme::surface(), 0x00), 1.),
                                         ))
                                         .cursor_pointer()
+                                        .tooltip(|_, cx| cx.new(|_| crate::Tip("Scroll heatmap left".into())).into())
                                         .child(
                                             gpui::svg()
                                                 .path("icons/chevron.svg")
@@ -1265,6 +1308,7 @@ impl Render for StatsView {
                                             gpui::linear_color_stop(rgb(theme::surface()), 0.55),
                                         ))
                                         .cursor_pointer()
+                                        .tooltip(|_, cx| cx.new(|_| crate::Tip("Scroll heatmap right".into())).into())
                                         .child(
                                             gpui::svg()
                                                 .path("icons/chevron.svg")
@@ -1291,19 +1335,8 @@ impl Render for StatsView {
                             div()
                                 .relative()
                                 .w_full()
-                                .h(gpui::px(4.))
-                                .rounded(u(r.radii.pill))
-                                .bg(theme::with_alpha(theme::text(), 0x10))
-                                .child(
-                                    div()
-                                        .absolute()
-                                        .top_0()
-                                        .bottom_0()
-                                        .left(gpui::relative(thumb_start))
-                                        .w(gpui::relative(track_frac))
-                                        .rounded(u(r.radii.pill))
-                                        .bg(theme::with_alpha(theme::text(), 0x38)),
-                                ),
+                                .h(u(12.))
+                                .child(crate::scrollbar::horizontal("stats-hm-scroll", hm_sb)),
                         ),
                 )
             });
@@ -1350,7 +1383,7 @@ impl Render for StatsView {
             )
         });
         let started_n = summary.series_count.saturating_sub(summary.unstarted_series);
-        let series_sub = format!("{} ch · {started_n} started", fmt_num(summary.total_chapters as u64));
+        let series_sub = format!("{} ch · {} started", fmt_num(summary.total_chapters as u64), fmt_num(started_n as u64));
         let comp_sub = match summary.mean_tenths {
             Some(n) => format!("{} caught up · {:.1}/10 avg", fmt_num(summary.completed_series as u64), n as f32 / 10.),
             None => format!("{} caught up", fmt_num(summary.completed_series as u64)),
@@ -1438,7 +1471,7 @@ impl Render for StatsView {
                                                     .items_center()
                                                     .gap(u(6.))
                                                     .child(ui::section_label(recap.heading.clone(), None))
-                                                    .when(recap_range_cur == RecapRange::Year && years_list.len() > 1, |d| {
+                                                    .when(years_list.len() > 1, |d| {
                                                         let prev_col = if can_prev_year { theme::muted() } else { theme::faint() };
                                                         let next_col = if can_next_year { theme::muted() } else { theme::faint() };
                                                         d.child(
@@ -1537,6 +1570,17 @@ impl Render for StatsView {
                                                         )
                                                         .on_click(cx.listener(move |this, _, _, cx| {
                                                             this.recap_range = rg;
+                                                            if matches!(rg, RecapRange::Days30 | RecapRange::Days90)
+                                                                && let Some(cur_yr) = this.available_years.last().cloned()
+                                                                && this.selected_year.as_deref() != Some(cur_yr.as_str())
+                                                            {
+                                                                let now = now_ms();
+                                                                let day = crate::time::local_day(now);
+                                                                let summary = summarize_for_year(this.store.read(cx), &this.sessions_cache, now, Some(&cur_yr));
+                                                                let has = !this.sessions_cache.is_empty();
+                                                                this.selected_year = Some(cur_yr);
+                                                                this.snapshot = Some((summary, has, day));
+                                                            }
                                                             cx.notify();
                                                         }))
                                                     })),
@@ -1575,7 +1619,7 @@ impl Render for StatsView {
                                     recap_metric("stats-recap-ch", fmt_num(recap.chapters), recap.chapters_label, true),
                                     recap_metric("stats-recap-pg", fmt_num(recap.pages), "pages logged".into(), true),
                                     recap_metric("stats-recap-time", format_duration(recap.seconds), active_days_label, true),
-                                    recap_metric("stats-recap-streak", format!("{}d", recap.longest_streak), "longest streak".into(), true),
+                                    recap_metric("stats-recap-streak", format!("{}d", fmt_num(recap.longest_streak as u64)), "longest streak".into(), true),
                                     recap_metric("stats-recap-genre", top_genre, "top genre".into(), true),
                                     recap_metric("stats-recap-source", top_source, "top source".into(), true),
                                 ];
@@ -1598,7 +1642,7 @@ impl Render for StatsView {
                         div()
                             .flex()
                             .when(stack_streak, |d| d.flex_col())
-                            .when(!stack_streak, |d| d.items_stretch())
+                            .when(!stack_streak, |d| d.items_start())
                             .gap(u(12.))
                             .child(ui::apply_surface_rim(
                                 div()
@@ -1619,7 +1663,7 @@ impl Render for StatsView {
                                             .flex_col()
                                             .gap(u(4.))
                                             .child({
-                                                let cur_s = format!("{}d", summary.current_streak);
+                                                let cur_s = format!("{}d", fmt_num(summary.current_streak as u64));
                                                 let tip = cur_s.clone();
                                                 div()
                                                     .id("stats-cur-streak")
@@ -1635,7 +1679,7 @@ impl Render for StatsView {
                                                     .child(cur_s)
                                             })
                                             .child({
-                                                let longest_s = format!("longest streak · {}d", summary.longest_streak);
+                                                let longest_s = format!("longest streak · {}d", fmt_num(summary.longest_streak as u64));
                                                 let tip = longest_s.clone();
                                                 div()
                                                     .id("stats-longest-streak")
@@ -1726,10 +1770,10 @@ impl Render for StatsView {
                             })
                             .collect();
                         let bar_cols: Vec<gpui::Div> = vec![
-                            bar_section("STATUS BREAKDOWN", status_items, theme::accent(), cx),
-                            bar_section("CATEGORIES", cat_items, theme::info(), cx),
-                            bar_section("TOP SOURCES", src_items, theme::success(), cx),
-                            bar_section("TOP GENRES", genre_items, theme::warning(), cx),
+                            bar_section("STATUS BREAKDOWN", status_items, theme::accent(), 0, cx),
+                            bar_section("CATEGORIES", cat_items, theme::info(), summary.categories_more, cx),
+                            bar_section("TOP SOURCES", src_items, theme::success(), summary.sources_more, cx),
+                            bar_section("TOP GENRES", genre_items, theme::warning(), summary.genres_more, cx),
                         ];
                         if content_w >= 1360. {
                             let mut row = div().w_full().flex().gap(u(14.));
@@ -1786,6 +1830,21 @@ mod tests {
         assert_eq!(format_duration(45), "45s");
         assert_eq!(format_duration(125), "2m");
         assert_eq!(format_duration(3720), "1h 2m");
+    }
+
+    #[test]
+    fn normalized_score_10_covers_all_trackers() {
+        assert_eq!(crate::track::normalized_score_10(crate::track::MAL, 8.0), Some(8.0));
+        assert_eq!(crate::track::normalized_score_10(crate::track::ANILIST, 85.0), Some(8.5));
+        assert_eq!(crate::track::normalized_score_10(crate::track::KITSU, 15.0), Some(7.5));
+        assert_eq!(crate::track::normalized_score_10(crate::track::SHIKIMORI, 9.0), Some(9.0));
+        assert_eq!(crate::track::normalized_score_10(crate::track::BANGUMI, 7.0), Some(7.0));
+        assert_eq!(crate::track::normalized_score_10(crate::track::HIKKA, 8.0), Some(8.0));
+        assert_eq!(crate::track::normalized_score_10(crate::track::COMICK, 10.0), Some(10.0));
+        assert_eq!(crate::track::normalized_score_10(crate::track::MANGABAKA, 75.0), Some(7.5));
+        assert_eq!(crate::track::normalized_score_10(crate::track::MAL, 12.0), None);
+        assert_eq!(crate::track::normalized_score_10(crate::track::MAL, 0.0), None);
+        assert_eq!(crate::track::normalized_score_10(crate::track::MAL, f32::NAN), None);
     }
 
     #[test]

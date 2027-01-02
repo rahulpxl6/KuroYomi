@@ -411,6 +411,7 @@ pub struct Banner {
     hidden: std::cell::Cell<bool>,
     installing: bool,
     install_error: Option<String>,
+    downloaded_note: Option<String>,
     _sub: Subscription,
 }
 
@@ -423,6 +424,7 @@ impl Banner {
             hidden: std::cell::Cell::new(false),
             installing: false,
             install_error: None,
+            downloaded_note: None,
             _sub: sub,
         }
     }
@@ -446,8 +448,11 @@ impl Render for Banner {
         let store = self.store.clone();
         let r_ub = crate::design::resolved();
         let busy = self.installing;
+        let is_err = self.install_error.is_some();
         let btn_lbl = if busy {
             "Installing…"
+        } else if has_asset && is_err {
+            "Retry"
         } else if has_asset {
             "Install"
         } else {
@@ -455,10 +460,11 @@ impl Render for Banner {
         };
         let msg_text = if let Some(err) = self.install_error.as_deref() {
             format!("Update failed: {err}")
+        } else if let Some(note) = self.downloaded_note.as_deref() {
+            note.to_string()
         } else {
             format!("{} {version} is available", crate::ui::APP_NAME)
         };
-        let is_err = self.install_error.is_some();
         crate::ui::apply_overlay_rim_stateful(
             div()
                 .id("update-banner")
@@ -513,7 +519,6 @@ impl Render for Banner {
                         this.install_error = None;
                         cx.notify();
                         let up = update.clone();
-                        let url_fb = url.clone();
                         cx.spawn(async move |this, cx| {
                             let res = cx.background_executor().spawn(async move { install_update(&up) }).await;
                             match res {
@@ -525,6 +530,7 @@ impl Render for Banner {
                                     crate::diag::record(2, "update", &msg);
                                     let _ = this.update(cx, |this, cx| {
                                         this.installing = false;
+                                        this.downloaded_note = Some(msg);
                                         cx.notify();
                                     });
                                 }
@@ -535,7 +541,6 @@ impl Render for Banner {
                                         this.install_error = Some(e);
                                         cx.notify();
                                     });
-                                    cx.update(|cx| cx.open_url(&url_fb));
                                 }
                             }
                         }).detach();
@@ -545,25 +550,9 @@ impl Render for Banner {
                 })),
             )
             .child(
-                div()
-                    .id("update-hide")
-                    .group("update-hide-g")
-                    .flex_none()
+                crate::ui::icon_button_compact("update-hide", "icons/close.svg", crate::ui::ButtonTone::Ghost, crate::ui::ControlState::Normal)
                     .size(u(24.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(u(r_ub.radii.pill))
-                    .text_color(rgb(theme::faint()))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(rgb(theme::hover())).text_color(rgb(theme::text())))
-                    .child(
-                        gpui::svg()
-                            .path("icons/close.svg")
-                            .size(u(12.))
-                            .text_color(rgb(theme::faint()))
-                            .group_hover("update-hide-g", |s| s.text_color(rgb(theme::text()))),
-                    )
+                    .tooltip(|_, cx| cx.new(|_| crate::Tip("Dismiss update notice".into())).into())
                     .on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.dismissed_update = version.clone()))),
             )
             .into_any_element()

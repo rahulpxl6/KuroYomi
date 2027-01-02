@@ -722,6 +722,9 @@ impl Tracking {
         for tracker in self.finished_inputs.keys().copied().collect::<Vec<_>>() {
             self.commit_date(tracker, false, cx);
         }
+        for tracker in self.note_inputs.keys().copied().collect::<Vec<_>>() {
+            self.commit_note(tracker, cx);
+        }
         self.editing_chapter = None;
     }
 
@@ -906,8 +909,8 @@ impl Tracking {
                 i
             });
             self._subs.push(cx.subscribe(&input, move |this, _, ev: &InputEvent, cx| {
-                if matches!(ev, InputEvent::Submit) {
-                    this.save_note(tracker, cx);
+                if matches!(ev, InputEvent::Submit | InputEvent::Blur) {
+                    this.commit_note(tracker, cx);
                 }
             }));
             self.note_inputs.insert(tracker, (input, initial));
@@ -920,9 +923,23 @@ impl Tracking {
         }
     }
 
+    fn commit_note(&mut self, tracker: i64, cx: &mut Context<Self>) {
+        let Some((input, synced)) = self.note_inputs.get(&tracker).map(|(i, s)| (i.clone(), s.clone())) else {
+            return;
+        };
+        let text = input.read(cx).text.clone();
+        if text == synced {
+            return;
+        }
+        self.save_note(tracker, cx);
+    }
+
     fn save_note(&mut self, tracker: i64, cx: &mut Context<Self>) {
         let Some(input) = self.note_inputs.get(&tracker).map(|(i, _)| i.clone()) else { return };
         let text = input.read(cx).text.clone();
+        if let Some((_, synced)) = self.note_inputs.get_mut(&tracker) {
+            *synced = text.clone();
+        }
         self.push_extra_patch(tracker, TrackExtraPatch { rereads: None, notes: Some(text) }, Some("Saved note."), cx);
     }
 
@@ -1321,7 +1338,12 @@ impl Tracking {
         let queued_here = self.store.read(cx).has_pending_track(tracker, t.media_id);
         let url = t.url.clone();
         let can_open = url.starts_with("https://") || url.starts_with("http://");
-        let title_tip: SharedString = t.title.clone().into();
+        let display_title = if t.title.trim().is_empty() {
+            format!("ID {}", t.media_id)
+        } else {
+            t.title.clone()
+        };
+        let title_tip: SharedString = display_title.clone().into();
         let title_el = div()
             .id(id("open", 0))
             .flex_1()
@@ -1334,7 +1356,7 @@ impl Tracking {
             .when(can_open, |d| {
                 d.cursor_pointer().hover(|s| s.underline()).on_click(move |_, _, cx| cx.open_url(&url))
             })
-            .child(t.title.clone());
+            .child(display_title);
         let sync_pill = if !signed_in {
             ui::status_pill("Signed out", ui::StatusTone::Warn)
         } else if queued_here {
@@ -1432,6 +1454,7 @@ impl Tracking {
                 TrackerPopover::Score => score_picker,
             };
             let pop = div()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .p(u(8.))
                 .rounded(u(r.radii.btn))
                 .bg(rgb(theme::panel_bg()))
@@ -1563,6 +1586,7 @@ impl Tracking {
                             .child(tracker_badge)
                             .child(title_el)
                             .children(b_sync_inline)
+                            .child(ui::tracker_metric_cell(status_label, ui::StatusTone::Neutral))
                             .child(self.accent_chapter_stepper(&t, &total, &r, cx))
                             .child(ui::tracker_metric_cell(score_badge, if t.score > 0. { ui::StatusTone::Warn } else { ui::StatusTone::Neutral }))
                             .child(
@@ -1614,6 +1638,7 @@ impl Tracking {
                                 div()
                                     .id(id("a-status", 0))
                                     .cursor_pointer()
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.expanded.remove(&tracker);
                                         let next = Some((tracker, TrackerPopover::Status));
@@ -1627,6 +1652,7 @@ impl Tracking {
                                 div()
                                     .id(id("a-score", 0))
                                     .cursor_pointer()
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.expanded.remove(&tracker);
                                         let next = Some((tracker, TrackerPopover::Score));
@@ -1747,6 +1773,7 @@ impl Tracking {
                                 div()
                                     .id(id("d-status", 0))
                                     .cursor_pointer()
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                     .on_click(toggle_status_pop)
                                     .child(ui::tracker_metric_cell(status_label, ui::StatusTone::Neutral)),
                             )
@@ -1755,6 +1782,7 @@ impl Tracking {
                                 div()
                                     .id(id("d-score", 0))
                                     .cursor_pointer()
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         if this.expanded.contains(&tracker) {
                                             this.expanded.remove(&tracker);
@@ -1775,7 +1803,8 @@ impl Tracking {
                                 let meta_tip: SharedString = meta_label.clone().into();
                                 div()
                                     .id(id("d-meta", 0))
-                                    .max_w(u(180.))
+                                    .min_w_0()
+                                    .max_w_full()
                                     .cursor_pointer()
                                     .px(u(4.))
                                     .py(u(2.))
@@ -1837,7 +1866,14 @@ impl Tracking {
             let image = self.covers.get(&self.cache, Some(Fetch::Thumb), url, |t: &mut Tracking| &mut t.covers, cx);
             let found = f.clone();
             let is_cur = linked_id == Some(f.id);
-            let detail = [f.kind.clone(), f.year.clone(), if f.chapters > 0 { format!("{} chapters", f.chapters) } else { String::new() }]
+            let ch_detail = if f.chapters == 1 {
+                "1 chapter".to_string()
+            } else if f.chapters > 1 {
+                format!("{} chapters", crate::stats::fmt_num(f.chapters as u64))
+            } else {
+                String::new()
+            };
+            let detail = [f.kind.clone(), f.year.clone(), ch_detail]
                 .into_iter()
                 .filter(|s| !s.is_empty())
                 .collect::<Vec<_>>()
@@ -1862,13 +1898,28 @@ impl Tracking {
                             })
                             .child(cover(image, "", 44., 64., 0)),
                     )
-                    .child(
+                    .child({
+                        let found_title = if f.title.trim().is_empty() {
+                            format!("ID {}", f.id)
+                        } else {
+                            f.title.clone()
+                        };
+                        let found_tip: SharedString = found_title.clone().into();
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(div().text_size(u(14.)).font_weight(FontWeight::MEDIUM).line_clamp(2).text_ellipsis().child(f.title.clone()))
-                            .child(div().text_size(u(12.)).text_color(rgb(theme::muted())).child(detail)),
-                    )
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("found-title-{tracker}-{}", f.id)))
+                                    .text_size(u(14.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .line_clamp(2)
+                                    .text_ellipsis()
+                                    .tooltip(move |_, cx| cx.new(|_| crate::Tip(found_tip.clone())).into())
+                                    .child(found_title),
+                            )
+                            .child(div().text_size(u(12.)).text_color(rgb(theme::muted())).child(detail))
+                    })
                     .when(is_cur, |d| d.child(ui::status_pill("Linked", ui::StatusTone::Ok)))
                     .on_click(cx.listener(move |this, _, _, cx| this.bind(tracker, found.clone(), cx))),
             );
@@ -1910,6 +1961,9 @@ impl Tracking {
             .when(self.search_loading && rows.is_empty(), |d| {
                 d.child(div().py(u(16.)).text_size(u(12.5)).text_color(rgb(theme::muted())).child(format!("Searching {}…", track::name(tracker))))
             })
+            .when(!self.search_loading && rows.is_empty() && !self.query.read(cx).text.trim().is_empty(), |d| {
+                d.child(div().py(u(16.)).text_size(u(12.5)).text_color(rgb(theme::muted())).child("No matching titles found."))
+            })
             .children(rows)
             .when(self.search_has_next && !self.results.is_empty(), |d| {
                 d.child(
@@ -1918,7 +1972,12 @@ impl Tracking {
                         if self.search_loading { "Loading…" } else { "Load more" },
                         ui::ButtonTone::Secondary,
                     )
-                    .on_click(cx.listener(move |this, _, _, cx| this.load_more_search(tracker, cx))),
+                    .when(self.search_loading, |b| b.opacity(0.6).cursor_default())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !this.search_loading {
+                            this.load_more_search(tracker, cx);
+                        }
+                    })),
                 )
             })
             .into_any_element()
@@ -2030,7 +2089,12 @@ impl Render for Tracking {
         let signed_out_count = signed_out_rows.len();
         let show_signed_out_rows = !any_signed_in || self.signed_out_expanded;
         let drawer = ui::drawer_shell("tracking", 460.)
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                cx.stop_propagation();
+                if this.open_popover.take().is_some() {
+                    cx.notify();
+                }
+            }))
             .on_click(|_, _, cx| cx.stop_propagation())
             .child(
                 div()
@@ -2076,11 +2140,11 @@ impl Render for Tracking {
                             .children(pending_summary.into_iter().map(|(trk, count, unauth, _last_err)| {
                                 let tname = track::name(trk);
                                 let msg = if unauth {
-                                    format!("{tname} needs sign-in again — session expired ({count} pending).")
+                                    format!("{tname} needs sign-in again — session expired ({} pending).", crate::stats::fmt_num(count as u64))
                                 } else if count == 1 {
                                     format!("1 update to {tname} queued for retry.")
                                 } else {
-                                    format!("{count} updates to {tname} queued for retry.")
+                                    format!("{} updates to {tname} queued for retry.", crate::stats::fmt_num(count as u64))
                                 };
                                 div()
                                     .my(u(6.))

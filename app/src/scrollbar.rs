@@ -238,6 +238,94 @@ fn tinted_inner(id: &'static str, scroll: impl Scrolls, explicit_color: Option<u
     .left_0()
 }
 
+/// Thin draggable horizontal scrollbar along the bottom of a horizontal scroll container.
+pub(crate) fn horizontal(id: &'static str, scroll: ScrollHandle) -> impl IntoElement {
+    canvas(
+        move |_, window, _| {
+            let drag_id = (window.current_view(), id);
+            let (view, max) = (scroll.bounds(), scroll.max_offset().x);
+            let inset = u(4.);
+            let track = (view.size.width - inset * 2.).max(px(0.));
+            if max <= px(0.) || track <= px(0.) || view.size.height < u(12.) {
+                if drag_key() == Some(drag_id) {
+                    clear_drag();
+                }
+                return None;
+            }
+            let strip = Bounds::new(point(view.left(), view.bottom() - u(12.)), size(view.size.width.max(px(0.)), u(12.)));
+            Some((window.insert_hitbox(strip, HitboxBehavior::BlockMouseExceptScroll), view, max, track, drag_id, scroll))
+        },
+        move |_, shown, window, _| {
+            let Some((hit, view, max, track, drag_id, scroll)) = shown else { return };
+            let r = design::resolved();
+            let inset = u(4.);
+            let at = -scroll.offset().x;
+            let (len, across) = thumb(track, view.size.width, max, at, u(32.));
+            let left = view.left() + inset + across;
+            let hot = drag_key() == Some(drag_id) || hit.is_hovered(window);
+            let height = u(if hot { r.scrollbar_hover_px } else { r.scrollbar_idle_px });
+            let accent_hover = matches!(r.families.chrome, design::Variant::A | design::Variant::D);
+            let raw_color = if hot && accent_hover { theme::accent() } else { theme::faint() };
+            let colour: Hsla = rgb(raw_color).into();
+            let mut bar = fill(
+                Bounds::new(point(left, view.bottom() - height - u(2.)), size(len, height)),
+                colour.opacity(if hot { 0.78 } else { 0.45 }),
+            );
+            bar.corner_radii = if r.radius_scale == 0.0 {
+                Corners::default()
+            } else {
+                Corners::all(height / 2.)
+            };
+            window.paint_quad(bar);
+
+            let follow = {
+                let scroll = scroll.clone();
+                move |x: Pixels, grab: Pixels| {
+                    let nx = max * ((x - grab - view.left() - inset) / (track - len).max(px(1.))).clamp(0., 1.);
+                    scroll.set_offset(point(-nx, scroll.offset().y));
+                }
+            };
+            window.on_mouse_event({
+                let (hit, follow) = (hit.clone(), follow.clone());
+                move |e: &MouseDownEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Bubble && e.button == MouseButton::Left && hit.is_hovered(window) {
+                        let grab = if e.position.x >= left && e.position.x <= left + len { e.position.x - left } else { len / 2. };
+                        set_drag(ActiveDrag { key: drag_id, grab, release: Box::new(|| {}) });
+                        follow(e.position.x, grab);
+                        cx.stop_propagation();
+                        window.refresh();
+                    }
+                }
+            });
+            window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
+                if phase != DispatchPhase::Capture {
+                    return;
+                }
+                if let Some(grab) = drag_grab(drag_id) {
+                    if e.pressed_button == Some(MouseButton::Left) {
+                        follow(e.position.x, grab);
+                        cx.stop_propagation();
+                    } else {
+                        clear_drag();
+                    }
+                    window.refresh();
+                } else if hit.is_hovered(window) != hot {
+                    window.refresh();
+                }
+            });
+            window.on_mouse_event(move |e: &MouseUpEvent, phase, window, _| {
+                if phase == DispatchPhase::Capture && e.button == MouseButton::Left && drag_key() == Some(drag_id) {
+                    clear_drag();
+                    window.refresh();
+                }
+            });
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

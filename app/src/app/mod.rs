@@ -2,7 +2,7 @@
 
 pub(super) mod startup;
 mod actions;
-mod lock;
+pub(crate) mod lock;
 mod shell;
 mod shortcuts;
 mod timers;
@@ -393,8 +393,26 @@ pub(super) fn readable(e: &str) -> String {
     }
     // The host joins every cause with arrows, and the first says enough.
     let line = line.split(" <- ").next().unwrap_or(line);
+    const GENERIC_ERR: &str = "The source ran into an unexpected error. Try again or check for an extension update.";
+    let is_java_class = |s: &str| {
+        !s.contains(' ')
+            && s.contains('.')
+            && (s.ends_with("Exception") || s.ends_with("Error"))
+    };
     match line.split_once(": ") {
-        Some((class, msg)) if class.ends_with("Exception") && !class.contains(' ') => msg.into(),
+        Some((class, msg)) if is_java_class(class) => {
+            let trimmed = msg.trim();
+            if trimmed.is_empty()
+                || class.ends_with("NullPointerException")
+                || trimmed.starts_with("Cannot invoke ")
+                || trimmed.starts_with("Attempt to invoke ")
+            {
+                GENERIC_ERR.into()
+            } else {
+                trimmed.into()
+            }
+        }
+        None if is_java_class(line) => GENERIC_ERR.into(),
         _ => line.into(),
     }
 }
@@ -560,6 +578,9 @@ mod tests {
         assert!(super::readable("eu.kanade.tachiyomi.network.HttpException: HTTP error 429").starts_with("The site is limiting"));
         assert_eq!(super::readable("Verification was canceled"), "Verification was canceled");
         assert_eq!(super::readable("java.io.IOException: no luck <- java.io.IOException: no luck"), "no luck");
+        assert!(super::readable("java.lang.NullPointerException").starts_with("The source ran into"));
+        assert!(super::readable("java.lang.NullPointerException: Cannot invoke foo()").starts_with("The source ran into"));
+        assert!(super::readable("java.lang.NoSuchMethodError").starts_with("The source ran into"));
     }
 
     #[test]
@@ -801,7 +822,6 @@ pub(crate) struct Root {
     panel_last_w: f32,
     panel_anim_start: Option<(std::time::Instant, f32)>,
     pub(crate) sidebar_moves: usize,
-    pub(crate) side_sources_collapsed: bool,
     /// The extension whose sidebar row was right-clicked, and where
     pub(crate) pin_menu: Option<(String, String, gpui::Point<gpui::Pixels>)>,
     pub(crate) side_moves: sidebar::Reflow,
@@ -814,6 +834,7 @@ pub(crate) struct Root {
     pub(crate) locked: bool,
     last_activity: std::time::Instant,
     lock_pin: Entity<input::TextInput>,
+    lock_scroll: gpui::ScrollHandle,
     lock_err: String,
     lock_busy: bool,
     lock_hello_waiting: bool,

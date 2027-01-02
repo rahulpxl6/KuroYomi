@@ -1823,7 +1823,7 @@ pub fn cover_with_downloads(image: Option<Arc<RenderImage>>, title: &str, w: f32
                     .absolute()
                     .top(u(8.))
                     .when(reserve_icon, |d| d.left(u(8.)).right(u(40.)).flex_wrap())
-                    .when(!reserve_icon, |d| d.right(u(8.)).when(downloads > 0, |d| d.left(u(72.)).flex_wrap().justify_end()))
+                    .when(!reserve_icon, |d| d.right(u(8.)).when(downloads > 0, |d| d.left(u(8.)).flex_wrap().justify_end()))
                     .flex()
                     .gap(u(4.))
                     .children((downloads > 0).then(|| pill().child(download_icon(0xF5F2EC)).child(downloads.to_string())))

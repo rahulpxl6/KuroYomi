@@ -68,6 +68,7 @@ pub struct SourcesView {
     mig_key: u64,
     mig_entry_scroll: UniformListScrollHandle,
     zoom_seen: f32,
+    variant_seen: crate::design::Variant,
     filter_open: bool,
     filter_scroll: ScrollHandle,
     source_cat_input: Entity<TextInput>,
@@ -236,6 +237,7 @@ impl SourcesView {
             mig_key: 0,
             mig_entry_scroll: UniformListScrollHandle::new(),
             zoom_seen: crate::zoom(),
+            variant_seen: crate::design::resolved().families.extensions,
             filter_open: false,
             filter_scroll: ScrollHandle::default(),
             source_cat_input,
@@ -573,6 +575,15 @@ impl SourcesView {
                                     .child(s.name.clone()),
                             )
                             .when(!trusted && !is_local, |d| d.child(ui::status_pill("Untrusted", ui::StatusTone::Warn)))
+                            .when(!is_local, |d| {
+                                let hp = match &health {
+                                    crate::registry::SourceHealth::Ok { ms } => Some((format!("OK {ms}ms"), ui::StatusTone::Ok)),
+                                    crate::registry::SourceHealth::Warn { .. } => Some(("Warn".into(), ui::StatusTone::Warn)),
+                                    crate::registry::SourceHealth::Fail { .. } => Some(("Fail".into(), ui::StatusTone::Danger)),
+                                    crate::registry::SourceHealth::Unknown => None,
+                                };
+                                d.children(hp.map(|(lbl, tone)| div().flex_none().child(ui::status_pill(lbl, tone))))
+                            })
                     })
                     .child(
                         div()
@@ -711,17 +722,15 @@ impl SourcesView {
                     .pb(u(12.))
                     .border_b_1()
                     .border_color(rgb(theme::rule()))
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_between()
-                    .gap(u(6.))
-                    .child(div().min_w_0().truncate().text_size(u(16.)).font_weight(FontWeight::SEMIBOLD).child("Manage sources"))
-                    .child(ui::action_button_compact("sf-close", "Close", ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
-                        this.filter_open = false;
-                        this.clear_cat_drawer_state();
-                        cx.notify();
-                    }))),
+                    .child(ui::modal_header(
+                        "Manage sources",
+                        "sf-close",
+                        cx.listener(|this, _, _, cx| {
+                            this.filter_open = false;
+                            this.clear_cat_drawer_state();
+                            cx.notify();
+                        }),
+                    )),
             )
             .child(
                 div()
@@ -736,6 +745,7 @@ impl SourcesView {
                             .flex_1()
                             .min_h_0()
                             .overflow_y_scroll()
+                            .on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
                             .track_scroll(&self.filter_scroll)
                             .pr(u(crate::ui::dynamic_scroll_gutter(f32::from(self.filter_scroll.max_offset().y))))
                             .flex()
@@ -1024,7 +1034,7 @@ impl SourcesView {
                                     .child(ui::section_label(label, Some(count)))
                                     .child(
                                         ui::action_button_compact(master_id, if all_on { "Disable all" } else { "Enable all" }, ui::ButtonTone::Secondary)
-                                            .h(u(22.))
+                                            .h(u(ui::COMPACT_H))
                                             .px(u(8.))
                                             .text_size(u(11.))
                                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -1147,6 +1157,7 @@ impl SourcesView {
         let sel_count = self.migrate_selected.len();
         let vis_for_all = visible_urls.clone();
         let vis_for_inv = visible_urls.clone();
+        let vis_for_badge = visible_urls.clone();
         let entries_for_list = entries.clone();
         let src_id_list = src_id.clone();
         let src_id_run = src_id;
@@ -1323,7 +1334,16 @@ impl SourcesView {
                             .child(src_name)
                     })
                     .child(div().font_family(crate::fonts::mono()).text_size(u(12.)).text_color(rgb(theme::muted())).child(format!("{total} series")))
-                    .when(sel_count > 0, |d| d.child(ui::badge_count(format!("{sel_count} selected"), true)))
+                    .when(sel_count > 0, |d| {
+                        let vis_sel = vis_for_badge.iter().filter(|u| self.migrate_selected.contains(*u)).count();
+                        let hidden_sel = sel_count.saturating_sub(vis_sel);
+                        let lbl = if hidden_sel > 0 {
+                            format!("{sel_count} selected ({hidden_sel} hidden)")
+                        } else {
+                            format!("{sel_count} selected")
+                        };
+                        d.child(ui::badge_count(lbl, true))
+                    })
                     .child(div().ml_auto().flex().flex_wrap().items_center().gap(u(8.))
                         .child(div().w(u(220.)).max_w_full().child(self.migrate_search.clone()))
                         .child(ui::action_button("mig-sel-all", if all_selected { "Select none" } else { "Select all" }, ui::ButtonTone::Secondary).on_click(cx.listener(move |this, _, _, cx| {
@@ -1471,8 +1491,10 @@ impl SourcesView {
             }
             mig_rows.push(chunk);
         }
+        let cur_variant = crate::design::resolved().families.extensions;
         let mut kh = DefaultHasher::new();
         src_cols.hash(&mut kh);
+        cur_variant.hash(&mut kh);
         mig_rows.len().hash(&mut kh);
         for row in &mig_rows {
             for g in row {
@@ -1687,9 +1709,11 @@ impl SourcesView {
 
 impl Render for SourcesView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let z = crate::zoom();
-        if (self.zoom_seen - z).abs() > f32::EPSILON {
+        let z = crate::zoom().max(0.1);
+        let cur_variant = crate::design::resolved().families.extensions;
+        if (self.zoom_seen - z).abs() > f32::EPSILON || self.variant_seen != cur_variant {
             self.zoom_seen = z;
+            self.variant_seen = cur_variant;
             self.list.remeasure();
             self.mig_list.remeasure();
         }
@@ -1798,8 +1822,10 @@ impl Render for SourcesView {
             push_section(&mut src_items, label.clone().into(), &format!("lg-{label}"), &idxs);
         }
 
+        let cur_variant = crate::design::resolved().families.extensions;
         let mut skh = DefaultHasher::new();
         src_cols.hash(&mut skh);
+        cur_variant.hash(&mut skh);
         src_items.len().hash(&mut skh);
         for item in &src_items {
             match item {
