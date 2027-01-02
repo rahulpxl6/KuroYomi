@@ -7,7 +7,8 @@ impl MangaView {
     fn download_rows(&self, kind: DownloadSet, cx: &App) -> Vec<usize> {
         let states = &crate::downloads::get(cx).read(cx).states;
         let colliding = crate::store::colliding_chapter_urls(&self.source.id, &self.chapters);
-        kind.select(self.visible.len(), |i| {
+        let oldest_first = self.visible_is_oldest_first();
+        kind.select(self.visible.len(), oldest_first, |i| {
             let ch = &self.visible[i];
             let sid = crate::store::effective_chapter_source(&self.source.id, ch);
             let url = ch["url"].as_str().unwrap_or_default();
@@ -122,7 +123,7 @@ impl MangaView {
             }
             if !dl_read.is_empty() {
                 let n = dl_read.len();
-                let armed = self.confirm_action == Some("dl-delete-read");
+                let armed = self.confirm_action.as_deref() == Some("dl-delete-read");
                 let danger_fill = theme::danger();
                 let danger_fg = theme::on(danger_fill);
                 choices.push(div().h(px(1.)).my(u(4.)).bg(rgb(theme::rule())).into_any_element());
@@ -149,8 +150,8 @@ impl MangaView {
                         .child(if armed { "Confirm delete read?" } else { "Delete read" })
                         .child(mono(div()).text_color(rgb(if armed { danger_fg } else { theme::faint() })).child(n.to_string()))
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            if this.confirm_action != Some("dl-delete-read") {
-                                this.arm_confirm("dl-delete-read", cx);
+                            if this.confirm_action.as_deref() != Some("dl-delete-read") {
+                                this.arm_confirm("dl-delete-read".into(), cx);
                                 return;
                             }
                             this.confirm_action = None;
@@ -223,30 +224,45 @@ impl MangaView {
                     .children(options)
             });
             let r_dc = crate::design::resolved();
+            let dl_max_h = (self.vp_h - 100.).clamp(200., 460.);
+            let dl_gutter = crate::ui::dynamic_scroll_gutter(f32::from(self.dl_scroll.max_offset().y));
             let panel = crate::ui::apply_overlay_rim_stateful(
                 div()
                     .id("download-choices")
                     .occlude()
+                    .relative()
                     .w(u(240.))
-                    .p(u(5.))
+                    .max_h(u(dl_max_h))
+                    .overflow_hidden()
                     .rounded(u(r_dc.radii.ctrl))
                     .bg(rgb(theme::surface()))
                     .shadow_lg(),
                 &r_dc,
             )
-                .children(choices)
-                .when(nothing, |d| d.child(div().px(u(12.)).py(u(7.)).text_size(u(13.)).text_color(rgb(theme::muted())).child("Nothing left to download")))
-                .children(auto_section)
-                .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                    this.dl_menu = false;
-                    this.dl_range_err.clear();
-                    if this.confirm_action == Some("dl-delete-read") {
-                        this.confirm_action = None;
-                        this.confirm_task = None;
-                    }
-                    this.dl_closed = Some(std::time::Instant::now());
-                    cx.notify();
-                }));
+            .child(
+                div()
+                    .id("download-choices-scroll")
+                    .track_scroll(&self.dl_scroll)
+                    .max_h(u(dl_max_h))
+                    .overflow_y_scroll()
+                    .pl(u(5.))
+                    .pr(u(5. + dl_gutter))
+                    .py(u(5.))
+                    .children(choices)
+                    .when(nothing, |d| d.child(div().px(u(12.)).py(u(7.)).text_size(u(13.)).text_color(rgb(theme::muted())).child("Nothing left to download")))
+                    .children(auto_section),
+            )
+            .child(scrollbar("manga-dl", self.dl_scroll.clone()))
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.dl_menu = false;
+                this.dl_range_err.clear();
+                if this.confirm_action.as_deref() == Some("dl-delete-read") {
+                    this.confirm_action = None;
+                    this.confirm_task = None;
+                }
+                this.dl_closed = Some(std::time::Instant::now());
+                cx.notify();
+            }));
             below_button(panel, 40., 1)
         });
         div().flex_none().relative().child(button).children(panel).into_any_element()
@@ -367,7 +383,7 @@ impl MangaView {
         self.select_mode = false;
         self.selected_urls.clear();
         self.last_selected_row = None;
-        if self.confirm_action == Some("ch-sel-del") {
+        if self.confirm_action.as_deref() == Some("ch-sel-del") {
             self.confirm_action = None;
             self.confirm_task = None;
         }
@@ -379,7 +395,11 @@ impl MangaView {
         let msg = undo.label.clone();
         let seq = undo.seq;
         let top_strip = crate::ui::is_bulk_dock_top_strip(&crate::design::resolved());
-        let bottom = if self.select_mode && !top_strip { 66. } else { 16. };
+        let bottom = if self.select_mode && !top_strip {
+            if self.expanded { 70. } else { 114. }
+        } else {
+            16.
+        };
         let r = crate::design::resolved();
         let undo_btn = crate::ui::action_button_compact("ch-undo-btn", "Undo", crate::ui::ButtonTone::AccentText)
             .on_click(cx.listener(|this, _, _, cx| this.undo_chapter_mark(cx)))
@@ -434,21 +454,18 @@ impl MangaView {
         }
         let n = self.selected_urls.len();
         let top_strip = crate::ui::is_bulk_dock_top_strip(&crate::design::resolved());
-        let show_all_none = self.expanded || n == 0;
         let dock = crate::ui::bulk_dock("chapter-bulk-bar")
                 .px(u(if self.expanded { 12. } else { 8. }))
                 .py(u(if self.expanded { 8. } else { 6. }))
                 .gap(u(if self.expanded { 6. } else { 4. }))
                 .child(mono(div()).px(u(4.)).text_size(u(11.)).text_color(rgb(theme::accent_text())).child(format!("{n} selected")))
-                .when(show_all_none, |d| {
-                    d.child(crate::ui::action_button_compact("ch-sel-all", "All", crate::ui::ButtonTone::Secondary).px(u(8.)).on_click(cx.listener(|this, _, _, cx| {
-                        for &i in &this.rows {
-                            this.selected_urls.insert(this.state_key_of(i));
-                        }
-                        cx.notify();
-                    })))
-                })
-                .when(self.expanded && n > 0, |d| {
+                .child(crate::ui::action_button_compact("ch-sel-all", "All", crate::ui::ButtonTone::Secondary).px(u(8.)).on_click(cx.listener(|this, _, _, cx| {
+                    for &i in &this.rows {
+                        this.selected_urls.insert(this.state_key_of(i));
+                    }
+                    cx.notify();
+                })))
+                .when(n > 0, |d| {
                     d.child(crate::ui::action_button_compact("ch-sel-none", "None", crate::ui::ButtonTone::Secondary).px(u(8.)).on_click(cx.listener(|this, _, _, cx| {
                         this.selected_urls.clear();
                         this.last_selected_row = None;
@@ -482,15 +499,30 @@ impl MangaView {
                     })))
                     .when(self.source.installed && !self.local, |d| {
                         d.child(crate::ui::action_button_compact("ch-sel-dl", "Download", crate::ui::ButtonTone::Primary).px(u(bp)).on_click(cx.listener(|this, _, _, cx| {
-                            let rows = this.selected_indices();
-                            this.download(rows, cx);
+                            let states = &crate::downloads::get(cx).read(cx).states;
+                            let mut rows: Vec<usize> = this
+                                .selected_indices()
+                                .into_iter()
+                                .filter(|&i| {
+                                    let ch = &this.visible[i];
+                                    let sid = crate::store::effective_chapter_source(&this.source.id, ch);
+                                    let url = ch["url"].as_str().unwrap_or_default();
+                                    !dl_has(states, sid, url) && !this.is_downloaded(i)
+                                })
+                                .collect();
+                            if !this.visible_is_oldest_first() {
+                                rows.reverse();
+                            }
+                            if !rows.is_empty() {
+                                this.download(rows, cx);
+                            }
                             this.clear_chapter_selection(cx);
                         })))
                     })
                     .when(self.selected_indices().iter().any(|&i| self.is_downloaded(i)), |d| {
-                        d.child(crate::ui::confirm_button_compact("ch-sel-del", if self.expanded { "Delete downloads" } else { "Delete" }, "Confirm delete?", self.confirm_action == Some("ch-sel-del")).px(u(bp)).on_click(cx.listener(|this, _, _, cx| {
-                        if this.confirm_action != Some("ch-sel-del") {
-                            this.arm_confirm("ch-sel-del", cx);
+                        d.child(crate::ui::confirm_button_compact("ch-sel-del", "Delete DLs", "Confirm delete?", self.confirm_action.as_deref() == Some("ch-sel-del")).px(u(bp)).on_click(cx.listener(|this, _, _, cx| {
+                        if this.confirm_action.as_deref() != Some("ch-sel-del") {
+                            this.arm_confirm("ch-sel-del".into(), cx);
                             return;
                         }
                         this.confirm_action = None;
@@ -588,7 +620,7 @@ impl MangaView {
         let (k_mark_kb, k_older_kb, k_bm_kb, k_dl_kb) = (key.clone(), key.clone(), key.clone(), key.clone());
         let (cancel_sid_kb, cancel_url_kb) = (sid.clone(), url.clone());
         let cmds_kb = cmds.clone();
-        let armed_del = self.confirm_action == Some("row-dl-del");
+        let armed_del = self.confirm_action.as_deref() == Some("row-dl-del");
         let menu = crate::ui::context_menu_shell("chapter-actions")
             .track_focus(&self.row_menu_focus)
             .w(u(240.))
@@ -621,7 +653,7 @@ impl MangaView {
                     "escape" => {
                         this.row_menu = None;
                         this.row_menu_idx = None;
-                        if this.confirm_action == Some("row-dl-del") {
+                        if this.confirm_action.as_deref() == Some("row-dl-del") {
                             this.confirm_action = None;
                             this.confirm_task = None;
                         }
@@ -668,8 +700,8 @@ impl MangaView {
                                 this.row_menu_idx = None;
                             }
                             RowCmd::DeleteDl => {
-                                if this.confirm_action != Some("row-dl-del") {
-                                    this.arm_confirm("row-dl-del", cx);
+                                if this.confirm_action.as_deref() != Some("row-dl-del") {
+                                    this.arm_confirm("row-dl-del".into(), cx);
                                     return;
                                 }
                                 this.confirm_action = None;
@@ -758,8 +790,8 @@ impl MangaView {
                     };
                     d.child(div().h(px(1.)).my(u(4.)).bg(rgb(theme::rule())))
                         .child(del_el.on_click(cx.listener(move |this, _, _, cx| {
-                            if this.confirm_action != Some("row-dl-del") {
-                                this.arm_confirm("row-dl-del", cx);
+                            if this.confirm_action.as_deref() != Some("row-dl-del") {
+                                this.arm_confirm("row-dl-del".into(), cx);
                                 return;
                             }
                             this.confirm_action = None;
@@ -803,7 +835,7 @@ impl MangaView {
                 this.row_menu = None;
                 this.row_menu_idx = None;
                 this.row_menu_pending_focus = false;
-                if this.confirm_action == Some("row-dl-del") {
+                if this.confirm_action.as_deref() == Some("row-dl-del") {
                     this.confirm_action = None;
                     this.confirm_task = None;
                 }
@@ -945,19 +977,30 @@ impl MangaView {
                 };
                 let card_row = r_design.row_card_style;
                 let row_grp: SharedString = SharedString::from(format!("ch-row-{i}"));
+                let rest_bg = if dl_failed {
+                    Some(theme::danger_wash())
+                } else if card_row {
+                    Some(theme::surface())
+                } else {
+                    None
+                };
+                let hover_bg = if picked {
+                    selection
+                } else if dl_failed {
+                    theme::danger_wash()
+                } else if card_row {
+                    theme::hover()
+                } else {
+                    theme::surface()
+                };
                 let row_el = div()
                     .id(("chapter", i))
                     .relative()
                     .group(row_grp.clone())
                     .when(open, |d| d.bg(rgb(theme::surface())))
                     .when(picked, |d| d.bg(rgb(selection)))
-                    .when(card_row, |d| {
-                        d.mb(u(6.))
-                            .rounded(u(r_design.radii.card))
-                            .when(!open && !picked, |d| {
-                                d.bg(rgb(if dl_failed { theme::danger_wash() } else { theme::surface() }))
-                            })
-                    })
+                    .when(card_row, |d| d.mb(u(6.)).rounded(u(r_design.radii.card)))
+                    .when(!open && !picked, |d| d.when_some(rest_bg, |d, bg| d.bg(rgb(bg))))
                     .w_full()
                     .flex()
                     .items_start()
@@ -965,7 +1008,7 @@ impl MangaView {
                     .pl(u(if r_design.row_status_rail || card_row { 12. } else { 4. }))
                     .pr(u(if card_row { 10. } else { 4. }))
                     .when(!card_row, |d| d.border_b_1().border_color(rgb(if r_design.row_hairline_rule { theme::rule() } else { theme::border() })))
-                    .hover(|s| s.bg(rgb(if picked { selection } else if card_row { theme::hover() } else { theme::surface() })))
+                    .hover(move |s| s.bg(rgb(hover_bg)))
                     .cursor_pointer()
                     .gap_3();
                 div()
@@ -1024,26 +1067,25 @@ impl MangaView {
                                         )
                                     }),
                             )
-                            .children(self.download_badge(i, cx).map(|b| div().flex_none().pt(u(0.)).child(b)))
-                            .child(mono(div()).flex_none().pt(u(2.)).w(u(DATE_W)).text_right().text_color(rgb(if read { theme::faint() } else { theme::muted() })).child(date))
-                            .when(!selecting, |d| {
-                                let hover_bg = if picked { selection } else if card_row { theme::hover() } else { theme::surface() };
+                            .map(|d| {
+                                let dl_badge = self.download_badge(i, cx);
+                                let has_dl_badge = dl_badge.is_some();
+                                let q_bg = if picked { selection } else if dl_failed { theme::danger_wash() } else if card_row { theme::hover() } else { theme::surface() };
                                 let fade_bg = gpui::linear_gradient(
                                     90.,
-                                    gpui::linear_color_stop(theme::with_alpha(hover_bg, 0), 0.),
-                                    gpui::linear_color_stop(rgb(hover_bg), 0.34),
+                                    gpui::linear_color_stop(theme::with_alpha(q_bg, 0), 0.),
+                                    gpui::linear_color_stop(rgb(q_bg), 0.34),
                                 );
-                                d.child(
+                                let q_actions = (!selecting).then(|| {
                                     div()
                                         .absolute()
-                                        .right(u(if card_row { 6. } else { 2. }))
+                                        .right(u(0.))
                                         .top_0()
                                         .bottom_0()
                                         .flex()
                                         .items_center()
-                                        .pl(u(36.))
-                                        .pr(u(4.))
-                                        .bg(fade_bg)
+                                        .when(!has_dl_badge, |q| q.pl(u(28.)).pr(u(2.)).bg(fade_bg))
+                                        .when(has_dl_badge, |q| q.bg(rgb(q_bg)))
                                         .invisible()
                                         .when(open, |q| q.visible())
                                         .group_hover(row_grp, |s| s.visible())
@@ -1079,7 +1121,7 @@ impl MangaView {
                                                         this.edit(cx, |s| s.toggle_bookmark(&key));
                                                     })),
                                                 )
-                                                .when(can_dl, |q| {
+                                                .when(can_dl && !has_dl_badge, |q| {
                                                     q.child(
                                                         quick_icon(format!("q-dl-{i}").into(), "icons/download.svg", accent_text, "Download").on_click(
                                                             cx.listener(move |this, _, _, cx| {
@@ -1117,15 +1159,18 @@ impl MangaView {
                                                                 cx.stop_propagation();
                                                                 if this.visible_index_for_key(&row_key_more).is_none() {
                                                                     this.row_menu = None;
+                                                                    this.row_menu_scroll = None;
                                                                     this.row_menu_idx = None;
                                                                     return cx.notify();
                                                                 }
                                                                 if this.row_menu.as_ref().is_some_and(|(m, _)| m == &row_key_more) {
                                                                     this.row_menu = None;
+                                                                    this.row_menu_scroll = None;
                                                                     this.row_menu_idx = None;
                                                                     this.row_menu_pending_focus = false;
                                                                 } else {
                                                                     this.row_menu = Some((row_key_more.clone(), ev.position()));
+                                                                    this.row_menu_scroll = Some(this.list.logical_scroll_top());
                                                                     this.row_menu_idx = None;
                                                                     this.row_menu_pending_focus = true;
                                                                 }
@@ -1133,7 +1178,18 @@ impl MangaView {
                                                             }
                                                         })),
                                                 ),
-                                        ),
+                                        )
+                                });
+                                d.children(dl_badge.map(|b| div().flex_none().pt(u(0.)).child(b))).child(
+                                    div()
+                                        .relative()
+                                        .flex_none()
+                                        .w(u(DATE_W))
+                                        .flex()
+                                        .items_start()
+                                        .justify_end()
+                                        .child(mono(div()).pt(u(2.)).text_right().text_color(rgb(if read { theme::faint() } else { theme::muted() })).child(date))
+                                        .children(q_actions),
                                 )
                             })
                             .on_mouse_down(gpui::MouseButton::Right, cx.listener({
@@ -1141,6 +1197,7 @@ impl MangaView {
                                 move |this, ev: &gpui::MouseDownEvent, _, cx| {
                                     if !this.select_mode && this.visible_index_for_key(&row_key_ctx).is_some() {
                                         this.row_menu = Some((row_key_ctx.clone(), ev.position));
+                                        this.row_menu_scroll = Some(this.list.logical_scroll_top());
                                         this.row_menu_idx = None;
                                         this.row_menu_pending_focus = true;
                                         cx.notify();
@@ -1282,18 +1339,36 @@ impl MangaView {
                                 })),
                         )
                     })
-                    .child(
+                    .child({
+                        let ov_count = self.store.read(cx).prefs().library_options.series_chapter_sorts.len();
+                        let apply_armed = self.confirm_action.as_deref() == Some("ch-sort-apply-all");
+                        let lbl = if apply_armed {
+                            if ov_count > 0 {
+                                format!("Confirm? (clears {ov_count} overrides)")
+                            } else {
+                                "Confirm apply to all?".into()
+                            }
+                        } else {
+                            "Apply to all series".into()
+                        };
                         div()
                             .id("ch-sort-apply-all")
                             .px(u(12.))
                             .py(u(7.))
                             .rounded(u(r_ch.radii.btn))
                             .text_size(u(12.))
-                            .text_color(rgb(theme::muted()))
+                            .text_color(rgb(if apply_armed { theme::danger_text() } else { theme::muted() }))
+                            .when(apply_armed, |d| d.bg(theme::wash_rgba(theme::danger())))
                             .cursor_pointer()
                             .hover(|s| s.bg(rgb(theme::hover())).text_color(rgb(theme::text())))
-                            .child("Apply to all series")
+                            .child(lbl)
                             .on_click(cx.listener(move |this, _, _, cx| {
+                                if this.confirm_action.as_deref() != Some("ch-sort-apply-all") {
+                                    this.arm_confirm("ch-sort-apply-all".into(), cx);
+                                    return;
+                                }
+                                this.confirm_action = None;
+                                this.confirm_task = None;
                                 this.store.update(cx, |s, cx| {
                                     s.edit_prefs(cx, |p| {
                                         p.library_options.chapter_sort = sort_mode;
@@ -1304,11 +1379,15 @@ impl MangaView {
                                 this.ch_sort_menu = false;
                                 this.changed(cx);
                                 this.list.remeasure();
-                            })),
-                    )
+                            }))
+                    })
             })
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 this.ch_sort_menu = false;
+                if this.confirm_action.as_deref() == Some("ch-sort-apply-all") {
+                    this.confirm_action = None;
+                    this.confirm_task = None;
+                }
                 this.ch_sort_closed = Some(std::time::Instant::now());
                 cx.notify();
             }));
@@ -1319,10 +1398,10 @@ impl MangaView {
             .child(
                 div()
                     .id("sort-chapters-key")
-                    .h(u(crate::ui::BTN_H))
+                    .h(u(crate::ui::COMPACT_H))
                     .px(u(8.))
                     .gap(u(4.))
-                    .rounded(u(crate::ui::button_radius(&r_ch, crate::ui::BTN_H)))
+                    .rounded(u(crate::ui::button_radius(&r_ch, crate::ui::COMPACT_H)))
                     .when(r_ch.edge_style != crate::design::EdgeStyle::SolidFill, |d| {
                         d.border_1().border_color(crate::ui::control_border_color(&r_ch))
                     })
@@ -1347,9 +1426,9 @@ impl MangaView {
         let skey_dir = skey_sort.clone();
         let sort_dir_btn = div()
             .id("sort-chapters")
-            .h(u(crate::ui::BTN_H))
+            .h(u(crate::ui::COMPACT_H))
             .px(u(8.))
-            .rounded(u(crate::ui::button_radius(&r_ch, crate::ui::BTN_H)))
+            .rounded(u(crate::ui::button_radius(&r_ch, crate::ui::COMPACT_H)))
             .when(r_ch.edge_style != crate::design::EdgeStyle::SolidFill, |d| {
                 d.border_1().border_color(crate::ui::control_border_color(&r_ch))
             })
@@ -1423,8 +1502,9 @@ impl MangaView {
         let accent_text = self.accent_text_color(cx);
         let prefs = self.store.read(cx).prefs();
         let numbers = prefs.chapter_numbers;
-        let saved_default = self.ch_filter.label() == prefs.chapter_filter;
-        let filter_dirty = self.ch_filter != ChapterFilter::All || !prefs.chapter_filter.is_empty();
+        let saved_default = (self.ch_filter == ChapterFilter::All && (prefs.chapter_filter.is_empty() || prefs.chapter_filter == "All"))
+            || self.ch_filter.label() == prefs.chapter_filter;
+        let filter_dirty = self.ch_filter != ChapterFilter::All || (!prefs.chapter_filter.is_empty() && prefs.chapter_filter != "All");
         let opts_open = self.ch_opts_open;
         let opts_dropdown = opts_open.then(|| {
             let panel = crate::ui::apply_overlay_rim_stateful(
@@ -1458,8 +1538,8 @@ impl MangaView {
                     .w_full()
                     .justify_center()
                     .on_click(cx.listener(|this, _, _, cx| {
-                        let label = this.ch_filter.label();
-                        this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.chapter_filter = label.into()));
+                        let stored = if this.ch_filter == ChapterFilter::All { "" } else { this.ch_filter.label() };
+                        this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.chapter_filter = stored.into()));
                         this.ch_opts_open = false;
                         this.changed(cx);
                     })),
@@ -1577,7 +1657,11 @@ impl MangaView {
                             .font_weight(FontWeight::MEDIUM)
                             .text_size(u(13.))
                             .text_color(rgb(theme::muted()))
-                            .child(crate::stats::fmt_num(self.chapters.len() as u64)),
+                            .child(if self.rows.len() != self.chapters.len() {
+                                format!("{} / {}", crate::stats::fmt_num(self.rows.len() as u64), crate::stats::fmt_num(self.chapters.len() as u64))
+                            } else {
+                                crate::stats::fmt_num(self.chapters.len() as u64)
+                            }),
                     ),
             )
             .child(
@@ -1689,35 +1773,32 @@ impl MangaView {
                 .child(div().flex_1().min_w_0().truncate().text_size(u(13.)).child(name))
                 .children(count.map(|n| mono(div()).text_color(rgb(theme::faint())).child(n.to_string())))
         };
-        let mut items = vec![
-            div()
-                .px(u(12.))
-                .py(u(6.))
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(u(8.))
-                .border_b_1()
-                .border_color(rgb(theme::rule()))
-                .child(div().text_size(u(11.)).text_color(rgb(theme::muted())).child("Click: Include, then Exclude, then Off"))
-                .child(
-                    div()
-                        .id("sc-clear")
-                        .px(u(6.))
-                        .py(u(2.))
-                        .rounded(u(crate::design::resolved().radii.btn))
-                        .text_size(u(11.))
-                        .text_color(rgb(theme::accent_text()))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(rgb(theme::hover())))
-                        .child("Show all")
-                        .on_click(cx.listener(|this, _, _, cx| this.toggle_scanlator(None, cx))),
-                )
-                .into_any_element(),
-        ];
-        if groups.len() > 5 {
-            items.push(div().px(u(10.)).py(u(6.)).child(self.scan_search.clone()).into_any_element());
-        }
+        let header_row = div()
+            .flex_none()
+            .px(u(12.))
+            .py(u(6.))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(u(8.))
+            .border_b_1()
+            .border_color(rgb(theme::rule()))
+            .child(div().text_size(u(11.)).text_color(rgb(theme::muted())).child("Click: Include, then Exclude, then Off"))
+            .child(
+                div()
+                    .id("sc-clear")
+                    .px(u(6.))
+                    .py(u(2.))
+                    .rounded(u(crate::design::resolved().radii.btn))
+                    .text_size(u(11.))
+                    .text_color(rgb(theme::accent_text()))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(theme::hover())))
+                    .child("Show all")
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_scanlator(None, cx))),
+            );
+        let search_row = (groups.len() > 5).then(|| div().flex_none().px(u(10.)).py(u(6.)).child(self.scan_search.clone()));
+        let mut items: Vec<AnyElement> = Vec::new();
         for (i, (g, n)) in groups.iter().enumerate() {
             if !sq.is_empty() && !g.to_lowercase().contains(&sq) {
                 continue;
@@ -1737,14 +1818,15 @@ impl MangaView {
             );
         }
         let r_sl = crate::design::resolved();
+        let sc_gutter = crate::ui::dynamic_scroll_gutter(f32::from(self.scan_scroll.max_offset().y));
         let panel = crate::ui::apply_overlay_rim_stateful(
             div()
                 .id("scanlator-list")
-                .track_scroll(&self.scan_scroll)
                 .w(u(280.))
                 .max_h(u(360.))
-                .overflow_y_scroll()
-                .pr(u(14.))
+                .flex()
+                .flex_col()
+                .overflow_hidden()
                 .py(u(6.))
                 .rounded(u(r_sl.radii.ctrl))
                 .bg(rgb(theme::surface()))
@@ -1752,13 +1834,30 @@ impl MangaView {
                 .occlude(),
             &r_sl,
         )
-            .children(items)
+            .child(header_row)
+            .children(search_row)
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(
+                        div()
+                            .id("scanlator-list-scroll")
+                            .track_scroll(&self.scan_scroll)
+                            .max_h(u(280.))
+                            .overflow_y_scroll()
+                            .pr(u(sc_gutter))
+                            .children(items),
+                    )
+                    .child(scrollbar("manga-scans", self.scan_scroll.clone())),
+            )
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 this.menu = false;
                 this.menu_closed = Some(std::time::Instant::now());
                 cx.notify();
             }));
-        div().flex_none().relative().child(button).when(self.menu, |d| d.child(below_button(div().relative().child(panel).child(scrollbar("manga-scans", self.scan_scroll.clone())), 38., 2))).into_any_element()
+        div().flex_none().relative().child(button).when(self.menu, |d| d.child(below_button(panel, 38., 2))).into_any_element()
     }
 
 }
@@ -1788,7 +1887,7 @@ pub(super) fn format_chapter_label(ch: &Value, chapter_numbers: bool) -> String 
 }
 
 /// Shortens chapter names for compact pill buttons while tooltips keep the full title.
-pub(super) fn short_chapter_label(name: &str) -> String {
+pub(crate) fn short_chapter_label(name: &str) -> String {
     let trimmed = name.trim();
     let rest = trimmed
         .strip_prefix("Chapter ")

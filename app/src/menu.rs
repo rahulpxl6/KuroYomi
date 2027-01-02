@@ -51,6 +51,21 @@ struct PendingAdd {
 
 use std::time::Instant;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MenuCmd {
+    Resume,
+    Open,
+    Select,
+    MarkRead,
+    MarkUnread,
+    Categories,
+    DeleteRead,
+    DeleteAll,
+    Forget,
+    Remove,
+    Add,
+}
+
 pub struct SeriesMenu {
     pending: Option<PendingAdd>,
     store: Entity<Store>,
@@ -72,7 +87,7 @@ pub struct SeriesMenu {
     submenu_anchor: Option<Point<Pixels>>,
     undo_bottom: Cell<f32>,
     menu_focus: gpui::FocusHandle,
-    focused_idx: Option<usize>,
+    focused_cmd: Option<MenuCmd>,
     cat_focused_idx: Option<usize>,
     pending_focus: bool,
     _sub: Subscription,
@@ -108,7 +123,7 @@ pub fn init(store: Entity<Store>, registry: Entity<crate::registry::Registry>, c
         submenu_anchor: None,
         undo_bottom: Cell::new(24.),
         menu_focus: cx.focus_handle(),
-        focused_idx: None,
+        focused_cmd: None,
         cat_focused_idx: None,
         pending_focus: false,
     });
@@ -146,7 +161,7 @@ fn open(target: Target, at: Point<Pixels>, cx: &mut App) {
         let seq = m.scan_gen;
         m.menu_categories = false;
         m.submenu_anchor = None;
-        m.focused_idx = None;
+        m.focused_cmd = None;
         m.cat_focused_idx = None;
         m.pending_focus = true;
         m.categories_row.set(Bounds::default());
@@ -207,7 +222,7 @@ impl SeriesMenu {
         self.scan_gen = self.scan_gen.wrapping_add(1);
         self.menu_categories = false;
         self.submenu_anchor = None;
-        self.focused_idx = None;
+        self.focused_cmd = None;
         self.cat_focused_idx = None;
         self.pending_focus = false;
         self.categories_row.set(Bounds::default());
@@ -247,6 +262,7 @@ impl SeriesMenu {
             self.categories_on_right.get(),
         ) {
             self.menu_categories = false;
+            self.cat_focused_idx = None;
             self.submenu_anchor = None;
             cx.notify();
         }
@@ -585,7 +601,7 @@ impl SeriesMenu {
                 "duplicate-close",
                 cx.listener(|this, _, _, cx| this.close(cx)),
             ))
-            .child(div().text_color(rgb(theme::muted())).line_clamp(2).text_ellipsis().child(format!("Adding {} from {}",
+            .child(div().text_color(rgb(theme::muted())).line_clamp(2).text_ellipsis().child(format!("Adding \"{}\" from {}",
                 self.store.read(cx).display_title(
                     &pending.target.source.id,
                     pending.target.url(),
@@ -595,7 +611,15 @@ impl SeriesMenu {
             .child(
                 div()
                     .relative()
-                    .child(div().id("duplicate-list").track_scroll(&self.duplicate_scroll).max_h(u(240.)).overflow_y_scroll().pr(u(14.)).children(rows))
+                    .child(
+                        div()
+                            .id("duplicate-list")
+                            .track_scroll(&self.duplicate_scroll)
+                            .max_h(u(240.))
+                            .overflow_y_scroll()
+                            .pr(u(ui::dynamic_scroll_gutter(f32::from(self.duplicate_scroll.max_offset().y))))
+                            .children(rows),
+                    )
                     .child(crate::scrollbar("menu-duplicates", self.duplicate_scroll.clone())),
             )
             .child(div().flex().justify_end().gap(u(8.))
@@ -647,20 +671,6 @@ impl SeriesMenu {
         }
         let confirm = self.confirm_delete.is_some();
         let confirm_rd = self.confirm_read.is_some_and(|t| t.elapsed() <= crate::ui::CONFIRM_FOR);
-        #[derive(Clone, Copy)]
-        enum MenuCmd {
-            Resume,
-            Open,
-            Select,
-            MarkRead,
-            MarkUnread,
-            Categories,
-            DeleteRead,
-            DeleteAll,
-            Forget,
-            Remove,
-            Add,
-        }
         let mut cmds: Vec<MenuCmd> = Vec::new();
         if has_chapters {
             cmds.push(MenuCmd::Resume);
@@ -695,10 +705,9 @@ impl SeriesMenu {
             self.pending_focus = false;
             self.menu_focus.focus(window, cx);
         }
-        let focused_idx = self.focused_idx;
-        let cmd_pos = |target: MenuCmd| cmds.iter().position(|c| std::mem::discriminant(c) == std::mem::discriminant(&target));
+        let focused_cmd = self.focused_cmd;
         let item = |id: &'static str, icon: &'static str, label: &'static str, hint: Option<&'static str>, danger: bool, target: MenuCmd| {
-            let active = focused_idx.is_some() && cmd_pos(target) == focused_idx;
+            let active = focused_cmd == Some(target);
             ui::apply_menu_focus(
                 ui::context_menu_item(id, Some(icon), label, hint.map(Into::into), danger),
                 active,
@@ -767,9 +776,10 @@ impl SeriesMenu {
                 this.menu_categories = true;
                 cx.notify();
             }));
-        // Beside the menu, on whichever side has room
-        let list = (self.menu_categories && any_categories).then(|| {
-            let (row, z) = (self.categories_row.get(), crate::zoom());
+        // Beside the menu, on whichever side has room (skip frame 0 before row bounds are measured)
+        let row = self.categories_row.get();
+        let list = (self.menu_categories && any_categories && row.size.width > px(0.)).then(|| {
+            let z = crate::zoom();
             let (width, edge) = (px(210. * z), px(5. * z));
             let vp_h = f32::from(crate::titlebar::viewport(window).height);
             let max_list_h = (vp_h - 24. * z).max(0.).min(280. * z);
@@ -781,7 +791,15 @@ impl SeriesMenu {
                 .relative()
                 .w(width)
                 .child(measure(self.categories_list.clone()))
-                .child(div().id("category-list").track_scroll(&self.categories_scroll).max_h(px(max_list_h)).overflow_y_scroll().pr(u(14.)).children(categories))
+                .child(
+                    div()
+                        .id("category-list")
+                        .track_scroll(&self.categories_scroll)
+                        .max_h(px(max_list_h))
+                        .overflow_y_scroll()
+                        .pr(u(ui::dynamic_scroll_gutter(f32::from(self.categories_scroll.max_offset().y))))
+                        .children(categories),
+                )
                 .child(crate::scrollbar("menu-categories", self.categories_scroll.clone()));
             gpui::deferred(gpui::anchored().position(gpui::point(x, row.origin.y - edge)).snap_to_window_with_margin(u(8.)).child(list)).with_priority(3)
         });
@@ -803,7 +821,9 @@ impl SeriesMenu {
                             this.cat_focused_idx = Some(next);
                             this.categories_scroll.scroll_to_item(next);
                         } else {
-                            this.focused_idx = Some(this.focused_idx.map_or(0, |i| (i + 1) % len));
+                            let cur = this.focused_cmd.and_then(|fc| cmds_kb.iter().position(|&c| c == fc));
+                            let next = cur.map_or(0, |i| (i + 1) % len);
+                            this.focused_cmd = Some(cmds_kb[next]);
                         }
                         cx.stop_propagation();
                         cx.notify();
@@ -814,13 +834,15 @@ impl SeriesMenu {
                             this.cat_focused_idx = Some(next);
                             this.categories_scroll.scroll_to_item(next);
                         } else {
-                            this.focused_idx = Some(this.focused_idx.map_or(len - 1, |i| (i + len - 1) % len));
+                            let cur = this.focused_cmd.and_then(|fc| cmds_kb.iter().position(|&c| c == fc));
+                            let next = cur.map_or(len - 1, |i| (i + len - 1) % len);
+                            this.focused_cmd = Some(cmds_kb[next]);
                         }
                         cx.stop_propagation();
                         cx.notify();
                     }
                     "right" => {
-                        if this.focused_idx.is_some_and(|i| i < len && matches!(cmds_kb[i], MenuCmd::Categories)) && !cat_ids_kb.is_empty() {
+                        if this.focused_cmd == Some(MenuCmd::Categories) && !cat_ids_kb.is_empty() {
                             this.menu_categories = true;
                             this.cat_focused_idx = Some(0);
                             cx.stop_propagation();
@@ -841,7 +863,7 @@ impl SeriesMenu {
                             this.cat_focused_idx = Some(0);
                             this.categories_scroll.scroll_to_item(0);
                         } else {
-                            this.focused_idx = Some(0);
+                            this.focused_cmd = Some(cmds_kb[0]);
                         }
                         cx.stop_propagation();
                         cx.notify();
@@ -852,7 +874,7 @@ impl SeriesMenu {
                             this.cat_focused_idx = Some(last);
                             this.categories_scroll.scroll_to_item(last);
                         } else {
-                            this.focused_idx = Some(len - 1);
+                            this.focused_cmd = Some(cmds_kb[len - 1]);
                         }
                         cx.stop_propagation();
                         cx.notify();
@@ -878,12 +900,18 @@ impl SeriesMenu {
                             });
                             return;
                         }
-                        if ev.keystroke.key == "space" {
+                        let Some(cmd) = this.focused_cmd.filter(|fc| cmds_kb.contains(fc)) else {
+                            if ev.keystroke.key == "space" {
+                                cx.stop_propagation();
+                            }
+                            return;
+                        };
+                        if ev.keystroke.key == "space" && cmd != MenuCmd::Categories {
+                            cx.stop_propagation();
                             return;
                         }
-                        let Some(idx) = this.focused_idx.filter(|&i| i < len) else { return };
                         cx.stop_propagation();
-                        match cmds_kb[idx] {
+                        match cmd {
                             MenuCmd::Resume => this.resume(cx),
                             MenuCmd::Open => this.open_series(cx),
                             MenuCmd::Select => {

@@ -48,6 +48,7 @@ pub struct Dial {
     phase: Phase,
     at: usize,
     from: f32,
+    turn_at: Option<Instant>,
     moves: usize,
     /// Bumped on each open and close, kept apart from `moves` so turning doesn't replay the drawer's slide.
     opens: usize,
@@ -100,7 +101,7 @@ fn place(r: f32, at: f32, n: usize, max_rows: usize) -> (f32, f32, f32) {
 
 fn drawer_width_for(widest: f32) -> f32 {
     // Drawer padding (2*PAD) + row inset (2*ROW_INSET) + row px(14)*2 + dot gap/size (13) + 1px border*2.
-    (widest + 2. * (PAD + ROW_INSET) + 28. + 13. + 2.).clamp(150., 340.)
+    (widest + 2. * (PAD + ROW_INSET) + 28. + 13. + 2.).clamp(184., 340.)
 }
 
 fn pill_chevron_radians(flipped_left: bool) -> f32 {
@@ -217,6 +218,7 @@ impl Dial {
             phase: Phase::Closed,
             at: 0,
             from: 0.,
+            turn_at: None,
             moves: 0,
             opens: 0,
             spun: 0.,
@@ -231,7 +233,7 @@ impl Dial {
             drawer_x: 0.,
             drawer_y: 0.,
             drawer_w: 0.,
-            drawer_w_clamped: 150.,
+            drawer_w_clamped: 184.,
             max_rows: MAX_ROWS_CAP,
             flipped_left: false,
             _leave: None,
@@ -283,7 +285,16 @@ impl Dial {
         let last = self.shown().len().saturating_sub(1) as isize;
         let to = (self.at as isize + by).clamp(0, last) as usize;
         if to != self.at {
-            (self.from, self.at) = (self.at as f32, to);
+            let now = Instant::now();
+            // Interpolate from the live visual offset so rapid wheel ticks never snap backward.
+            let visual_at = self.turn_at.map_or(self.at as f32, |started| {
+                let raw = (now.duration_since(started).as_secs_f32() / 0.16).clamp(0., 1.);
+                let eased = 1. - (1. - raw).powi(3);
+                self.from + (self.at as f32 - self.from) * eased
+            });
+            self.from = visual_at;
+            self.at = to;
+            self.turn_at = Some(now);
             self.moves += 1;
             cx.notify();
         }
@@ -294,6 +305,7 @@ impl Dial {
         self.typed.update(cx, |t, cx| t.clear(cx));
         self.at = self.selected;
         self.from = self.at as f32;
+        self.turn_at = None;
         self.spun = 0.;
         self.phase = Phase::Open;
         self.opens += 1;
@@ -406,7 +418,7 @@ impl Dial {
                     cx.stop_propagation();
                 }))
             })
-            .with_animation(("dial-turn", self.moves), Animation::new(Duration::from_millis(220)).with_easing(ease_out_quint()), move |d, t| {
+            .with_animation(("dial-turn", self.moves), Animation::new(Duration::from_millis(160)).with_easing(ease_out_quint()), move |d, t| {
                 let at = from + (to - from) * t;
                 let start = first_row(at, n, max_rows);
                 let band = div().absolute().left(u(6.)).right(u(6.)).top(u((at - start) * ROW)).h(u(ROW)).rounded(u(crate::design::resolved().radii.ctrl)).bg(rgb(theme::hover()));
@@ -450,6 +462,7 @@ impl Dial {
                 }))
             });
         let arrow = |id: &'static str, up: bool, enabled: bool| {
+            let tip: SharedString = if up { "Previous category" } else { "Next category" }.into();
             div()
                 .id(id)
                 .h(u(ARROW_H))
@@ -457,7 +470,11 @@ impl Dial {
                 .items_center()
                 .justify_center()
                 .rounded(u(crate::design::resolved().radii.btn))
-                .when(enabled && interactive, |d| d.cursor_pointer().hover(|d| d.bg(rgb(theme::hover()))))
+                .when(enabled && interactive, |d| {
+                    d.cursor_pointer()
+                        .hover(|d| d.bg(rgb(theme::hover())))
+                        .tooltip(move |_, cx| cx.new(|_| crate::Tip(tip.clone())).into())
+                })
                 .child(
                     gpui::svg()
                         .path("icons/chevron.svg")
@@ -601,6 +618,7 @@ impl Render for Dial {
             .items_center()
             .gap(u(8.))
             .cursor_pointer()
+            .when(r_dial.edge_style == crate::design::EdgeStyle::SolidFill, |d| d.bg(crate::ui::solid_fill_control_bg()))
             .hover(|s| s.bg(rgb(theme::surface())))
             .when(matches!(self.phase, Phase::Open), |d| d.bg(rgb(theme::surface())))
             .tooltip(move |_, cx| cx.new(|_| crate::Tip(pill_tip.clone())).into())
@@ -727,6 +745,7 @@ mod tests {
             let (_, _, alpha) = place(d, 0.0, 9, 7);
             assert!((0.45..=1.0).contains(&alpha), "alpha {alpha} at d={d} out of [0.45, 1.0]");
         }
+        assert!(drawer_width_for(0.0) >= 184.0, "empty label width must still clear Type to search");
         assert!(drawer_width_for(120.0) >= 187.0, "must include full drawer+row+dot+border chrome");
         assert_eq!(pill_chevron_radians(true), std::f32::consts::FRAC_PI_2);
         assert_eq!(pill_chevron_radians(false), -std::f32::consts::FRAC_PI_2);

@@ -251,6 +251,7 @@ impl Library {
             return None;
         }
         let all_groups = self.duplicate_groups(cx);
+        let scope_label: SharedString = "All library".into();
         let is_same_tracker = |reason: &str| reason.to_ascii_lowercase().contains("track");
         let group_has_uninstalled = |indices: &[usize]| -> bool {
             let reg = self.registry.read(cx);
@@ -514,6 +515,9 @@ impl Library {
                                         this.confirm_item_task = None;
                                         let count = this.store.update(cx, |s, cx| s.merge_duplicate_group(&keep_for_merge, &all_keys, cx));
                                         this.dupes_note = format!("Merged {count} {} into kept entry for \"{title_for_merge}\". Downloads were untouched.", if count == 1 { "duplicate" } else { "duplicates" });
+                                        if this.duplicate_groups(cx).is_empty() {
+                                            this.show_dupes = false;
+                                        }
                                         this.relayout = true;
                                         cx.notify();
                                     }))
@@ -553,7 +557,8 @@ impl Library {
                                                 cx.notify();
                                             }),
                                         )),
-                                ),
+                                )
+                                .child(crate::ui::status_pill(scope_label, crate::ui::StatusTone::Neutral)),
                         )
                         .child(
                             div()
@@ -629,6 +634,9 @@ impl Library {
                                                 if merged_total == 1 { "duplicate" } else { "duplicates" },
                                                 if groups_n == 1 { "group" } else { "groups" },
                                             );
+                                            if this.duplicate_groups(cx).is_empty() {
+                                                this.show_dupes = false;
+                                            }
                                             this.relayout = true;
                                             cx.notify();
                                         })),

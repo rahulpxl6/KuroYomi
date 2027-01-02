@@ -352,7 +352,7 @@ impl Library {
                         .overflow_y_scroll()
                         .track_scroll(&self.bulk_cat_scroll)
                         .p(u(5.))
-                        .pr(u(14.))
+                        .pr(u(5. + crate::ui::dynamic_scroll_gutter(f32::from(self.bulk_cat_scroll.max_offset().y))))
                         .children(rows),
                 )
                 .child(crate::scrollbar("library-bulk-cat", self.bulk_cat_scroll.clone()))
@@ -361,7 +361,13 @@ impl Library {
                     cx.notify();
                 }))
         })
-        .map(|menu| gpui::deferred(menu).with_priority(2));
+        .map(|menu| {
+            let anchored = gpui::anchored()
+                .anchor(if top_strip { gpui::Anchor::TopLeft } else { gpui::Anchor::BottomLeft })
+                .snap_to_window_with_margin(u(8.))
+                .child(menu);
+            gpui::deferred(anchored).with_priority(2)
+        });
         let merge_primary_title = (n >= 2)
             .then(|| {
                 self.shown.iter().copied().find(|&i| self.selected.contains(&self.key_of(i))).map(|i| {
@@ -493,10 +499,24 @@ impl Library {
                 cx.notify();
             }))
         })
-        .map(|menu| gpui::deferred(menu).with_priority(2));
+        .map(|menu| {
+            let anchored = gpui::anchored()
+                .anchor(if top_strip { gpui::Anchor::TopRight } else { gpui::Anchor::BottomRight })
+                .snap_to_window_with_margin(u(8.))
+                .child(menu);
+            gpui::deferred(anchored).with_priority(2)
+        });
         let has_sel = n > 0;
         let dock = crate::ui::bulk_dock("bulk-bar")
             .child(div().px(u(6.)).font_family(crate::fonts::mono()).text_size(u(12.)).text_color(rgb(theme::accent_text())).child(format!("{n} selected")))
+            .when(!has_sel, |d| {
+                d.child(crate::ui::action_button_compact("bulk-all-top", "Select all", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
+                    for i in this.shown.clone() {
+                        this.selected.insert(this.key_of(i));
+                    }
+                    cx.notify();
+                })))
+            })
             .when(has_sel, |d| {
                 d.child(crate::ui::action_button_compact("bulk-read", "Read", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| this.bulk_mark(true, cx))))
                     .child(crate::ui::action_button_compact("bulk-unread", "Unread", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| this.bulk_mark(false, cx))))

@@ -516,7 +516,7 @@ impl MangaView {
         };
         let states = &crate::downloads::get(cx).read(cx).states;
         let len = self.visible.len();
-        let rows: Vec<usize> = (0..len)
+        let mut rows: Vec<usize> = (0..len)
             .filter(|&i| {
                 let ch = &self.visible[i];
                 let sid = crate::store::effective_chapter_source(&self.source.id, ch);
@@ -527,8 +527,10 @@ impl MangaView {
                 let num = crate::chapter_num::chapter_number(&self.visible[i]).unwrap_or((len - i) as f64);
                 ranges.iter().any(|&(lo, hi)| num >= lo && num <= hi)
             })
-            .rev()
             .collect();
+        if !self.visible_is_oldest_first() {
+            rows.reverse();
+        }
         self.dl_range_err.clear();
         self.dl_menu = false;
         if !rows.is_empty() {
@@ -716,7 +718,7 @@ impl MangaView {
         if self.dl_menu {
             self.dl_menu = false;
             self.dl_range_err.clear();
-            if self.confirm_action == Some("dl-delete-read") {
+            if self.confirm_action.as_deref() == Some("dl-delete-read") {
                 self.confirm_action = None;
                 self.confirm_task = None;
             }
@@ -729,6 +731,7 @@ impl MangaView {
             return true;
         }
         if self.row_menu.take().is_some() {
+            self.row_menu_scroll = None;
             self.row_menu_idx = None;
             self.row_menu_pending_focus = false;
             cx.notify();
@@ -751,7 +754,9 @@ impl MangaView {
         self.menu = false;
         self.dl_menu = false;
         self.dl_range_err.clear();
-        if self.confirm_action == Some("dl-delete-read") {
+        if self.confirm_action.as_deref() == Some("dl-delete-read")
+            || self.confirm_action.as_deref() == Some("ch-sort-apply-all")
+        {
             self.confirm_action = None;
             self.confirm_task = None;
         }
@@ -759,6 +764,7 @@ impl MangaView {
         self.ch_sort_menu = false;
         self.ch_opts_open = false;
         self.row_menu = None;
+        self.row_menu_scroll = None;
         self.row_menu_idx = None;
         self.row_menu_pending_focus = false;
     }

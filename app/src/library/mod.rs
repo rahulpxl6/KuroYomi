@@ -146,6 +146,10 @@ pub struct Library {
     confirm_item: Option<String>,
     confirm_item_task: Option<Task<()>>,
     tools_open: bool,
+    tools_closed: Option<Instant>,
+    display_scroll: ScrollHandle,
+    vp_h: f32,
+    last_scroll: ListOffset,
     filter_scroll: ScrollHandle,
     dial: Entity<crate::dial::Dial>,
     dial_labels: Option<(Vec<String>, usize)>,
@@ -260,12 +264,33 @@ impl Library {
                 cx.notify();
             }),
             cx.subscribe(&search, |this, input, ev: &InputEvent, cx| {
+                if matches!(ev, InputEvent::Submit)
+                    && !this.ac_matches.is_empty()
+                    && let Some(cand) = this.ac_matches.get(this.ac_index).cloned()
+                {
+                    input.update(cx, |i, cx| {
+                        i.clear_on_escape = true;
+                        i.set_text(cand, cx);
+                    });
+                    this.ac_matches.clear();
+                    this.ac_index = 0;
+                    cx.notify();
+                    return;
+                }
                 if matches!(ev, InputEvent::Blur | InputEvent::Submit) && !this.ac_matches.is_empty() {
                     this.ac_matches.clear();
                     this.ac_index = 0;
                     input.update(cx, |i, _| i.clear_on_escape = true);
                 }
                 cx.notify();
+            }),
+            cx.subscribe(&search, |this, _, ev: &crate::input::ArrowKey, cx| {
+                if !this.ac_matches.is_empty() {
+                    let len = this.ac_matches.len() as isize;
+                    this.ac_index = (this.ac_index as isize + ev.0 as isize).rem_euclid(len) as usize;
+                    this.ac_scroll.scroll_to_item(this.ac_index);
+                    cx.notify();
+                }
             }),
             cx.subscribe(&search, |this, input, _: &crate::input::TabComplete, cx| {
                 let raw = input.read(cx).text.clone();
@@ -430,6 +455,10 @@ impl Library {
             confirm_item: None,
             confirm_item_task: None,
             tools_open: false,
+            tools_closed: None,
+            display_scroll: ScrollHandle::new(),
+            vp_h: 720.,
+            last_scroll: ListOffset::default(),
             filter_scroll: ScrollHandle::new(),
             dial,
             dial_labels: None,
@@ -824,9 +853,9 @@ impl Library {
                             )
                             .on_click(cx.listener(|this, _, _, cx| {
                                 let just_closed = this.upd_filters_closed.is_some_and(|t| t.elapsed() < Duration::from_millis(180));
-                                this.skipped_open = false;
-                                this.update_menu_open = false;
-                                this.upd_filters_open = !this.upd_filters_open && !just_closed;
+                                let next = !this.upd_filters_open && !just_closed;
+                                this.close_updates_popovers();
+                                this.upd_filters_open = next;
                                 cx.notify();
                             })),
                         )
@@ -904,6 +933,24 @@ impl Library {
                                                             cx.notify();
                                                         }))
                                                 }))
+                                                .when(matches!(self.updates_filter, UpdatesFilter::Started | UpdatesFilter::Bookmarked), |d| {
+                                                    let lbl = match self.updates_filter {
+                                                        UpdatesFilter::Started => "Started",
+                                                        UpdatesFilter::Bookmarked => "Bookmarked",
+                                                        _ => "",
+                                                    };
+                                                    d.child(
+                                                        crate::ui::filter_chip(SharedString::from(format!("upd-f-act-{lbl}")), lbl, true)
+                                                            .h(u(30.))
+                                                            .child(gpui::svg().path("icons/close.svg").flex_none().size(u(10.)).text_color(rgb(theme::accent_text())))
+                                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                                this.updates_filter = UpdatesFilter::All;
+                                                                this.preserve_updates_scroll = false;
+                                                                this.relayout = true;
+                                                                cx.notify();
+                                                            })),
+                                                    )
+                                                })
                                                 .child(filters_btn),
                                         ),
                                 )
@@ -964,6 +1011,7 @@ impl Library {
                                     .max_h(u(220.))
                                     .overflow_y_scroll()
                                     .p(u(4.))
+                                    .pr(u(4. + crate::ui::dynamic_scroll_gutter(f32::from(self.ac_scroll.max_offset().y))))
                                     .rounded(u(r_ac.radii.ctrl))
                                     .bg(rgb(theme::surface()))
                                     .shadow_lg()
@@ -1053,8 +1101,7 @@ impl Library {
                     actions.push(
                         crate::ui::action_button("lib-errors", format!("Errors · {}", self.error_rows.len()), crate::ui::ButtonTone::Danger)
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.skipped_open = false;
-                                this.update_menu_open = false;
+                                this.close_updates_popovers();
                                 this.errors.open = true;
                                 cx.notify();
                             }))
@@ -1104,6 +1151,8 @@ impl Library {
                                 crate::ui::action_button("upd-empty-all", "All updates", crate::ui::ButtonTone::Primary)
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.updates_filter = UpdatesFilter::All;
+                                        this.preserve_updates_scroll = false;
+                                        this.relayout = true;
                                         cx.notify();
                                     }))
                                     .into_any_element(),
@@ -1117,6 +1166,8 @@ impl Library {
                                 crate::ui::action_button("upd-empty-all", "All updates", crate::ui::ButtonTone::Primary)
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.updates_filter = UpdatesFilter::All;
+                                        this.preserve_updates_scroll = false;
+                                        this.relayout = true;
                                         cx.notify();
                                     }))
                                     .into_any_element(),
@@ -1309,6 +1360,7 @@ impl Library {
             .collect();
         let has_hidden = !self.store.read(cx).prefs().hidden_categories.is_empty();
         let show_cat_arrow = self.cat_scroll.max_offset().x > px(4.);
+        let show_cat_prev = show_cat_arrow && self.cat_scroll.offset().x < px(-4.);
         div()
             .relative()
             .w_full()
@@ -1322,6 +1374,7 @@ impl Library {
                     .overflow_x_scroll()
                     .restrict_scroll_to_axis()
                     .track_scroll(&self.cat_scroll)
+                    .when(show_cat_prev, |d| d.pl(u(40.)))
                     .when(show_cat_arrow, |d| d.pr(u(44.)))
                     .child(all_chip)
                     .children(tabs)
@@ -1372,6 +1425,41 @@ impl Library {
                         )
                     }),
             )
+            .when(show_cat_prev, |d| {
+                d.child(
+                    div()
+                        .id("cat-tabs-prev")
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .left_0()
+                        .w(u(40.))
+                        .pl(u(6.))
+                        .flex()
+                        .items_center()
+                        .justify_start()
+                        .bg(gpui::linear_gradient(
+                            270.,
+                            gpui::linear_color_stop(theme::with_alpha(theme::bg(), 0x00), 0.),
+                            gpui::linear_color_stop(rgb(theme::bg()), 0.48),
+                        ))
+                        .cursor_pointer()
+                        .child(
+                            gpui::svg()
+                                .path("icons/chevron.svg")
+                                .size(u(12.))
+                                .text_color(rgb(theme::body()))
+                                .with_transformation(gpui::Transformation::rotate(gpui::radians(std::f32::consts::FRAC_PI_2))),
+                        )
+                        .tooltip(|_, cx| cx.new(|_| crate::Tip("Scroll categories left".into())).into())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let cur = f32::from(this.cat_scroll.offset().x);
+                            let next = (cur + 220.).min(0.);
+                            this.cat_scroll.set_offset(point(px(next), px(0.)));
+                            cx.notify();
+                        })),
+                )
+            })
             .when(show_cat_arrow, |d| {
                 d.child(
                     div()
@@ -1517,6 +1605,7 @@ impl Library {
             })))
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 this.tools_open = false;
+                this.tools_closed = Some(Instant::now());
                 cx.notify();
             }));
             div()
@@ -1535,9 +1624,10 @@ impl Library {
                 chips.push(
                     crate::ui::filter_chip_compact(
                         SharedString::from(format!("act-flt-{}", f.key())),
-                        format!("{prefix}{} ×", f.label()),
+                        format!("{prefix}{}", f.label()),
                         true,
                     )
+                    .child(gpui::svg().path("icons/close.svg").flex_none().size(u(10.)).text_color(rgb(theme::accent_text())))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.filter.clear_one(f);
                         this.held = None;
@@ -1558,9 +1648,10 @@ impl Library {
                 chips.push(
                     crate::ui::filter_chip_compact(
                         SharedString::from(format!("act-trk-{bucket}")),
-                        format!("Tracker: {lbl} ×"),
+                        format!("Tracker: {lbl}"),
                         true,
                     )
+                    .child(gpui::svg().path("icons/close.svg").flex_none().size(u(10.)).text_color(rgb(theme::accent_text())))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.tracker_statuses.retain(|x| *x != bucket);
                         this.held = None;
@@ -1630,14 +1721,8 @@ impl Library {
                                     crate::ui::action_button_compact("update-shelf", "Update shelf", crate::ui::ButtonTone::Secondary)
                                         .h(u(crate::ui::CHIP_H))
                                         .on_click(cx.listener(|this, _, _, cx| {
-                                            let Some(cat) = this.category else { return };
-                                            let keys: BTreeSet<SeriesKey> = this.series[..this.library_len]
-                                                .iter()
-                                                .filter(|s| s.categories.contains(&cat) && s.source != crate::local::SOURCE_ID)
-                                                .map(|s| (s.source.clone(), s.url().to_string()))
-                                                .collect();
-                                            if !keys.is_empty() {
-                                                this.check_targets(Some(keys), cx);
+                                            if let Some(cat) = this.category {
+                                                this.update_category(cat, cx);
                                             }
                                         })),
                                 )
@@ -1655,7 +1740,8 @@ impl Library {
                                         .h(u(crate::ui::CHIP_H))
                                         .child(gpui::svg().path("icons/chevron.svg").size(u(11.)).text_color(rgb(if self.tools_open { theme::accent_text() } else { theme::muted() })))
                                         .on_click(cx.listener(|this, _, _, cx| {
-                                            this.tools_open = !this.tools_open;
+                                            let just_closed = this.tools_closed.is_some_and(|t| t.elapsed() < Duration::from_millis(300));
+                                            this.tools_open = !this.tools_open && !just_closed;
                                             this.group_open = false;
                                             this.sort_open = false;
                                             this.display_open = false;
@@ -1869,7 +1955,7 @@ impl Library {
                     .overflow_y_scroll()
                     .track_scroll(&self.filter_scroll)
                     .p(u(6.))
-                    .pr(u(14.))
+                    .pr(u(6. + crate::ui::dynamic_scroll_gutter(f32::from(self.filter_scroll.max_offset().y))))
             .child(
                 div()
                     .px(u(6.))
@@ -1964,6 +2050,7 @@ impl Library {
             .relative()
             .child(button)
             .when(open, |d| {
+                let panel = gpui::anchored().anchor(gpui::Anchor::TopLeft).snap_to_window_with_margin(u(8.)).child(panel);
                 d.child(div().absolute().left_0().top(u(crate::ui::CHIP_H + 4.)).child(gpui::deferred(panel).with_priority(2)))
             })
             .into_any_element()
@@ -1984,6 +2071,10 @@ impl Library {
             .text_color(rgb(theme::muted()))
             .child(self.sort.directions()[usize::from(self.reversed)])
             .on_click(cx.listener(|this, _, _, cx| {
+                if this.sort == Sort::Random {
+                    this.shuffle = now_ms();
+                    this.built_view = None;
+                }
                 this.reversed = !this.reversed;
                 this.relayout = true;
                 this.save_view(cx);
@@ -2311,8 +2402,8 @@ impl Library {
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(rgb(theme::hover())))
+                                    .when(!is_list, |d| d.cursor_pointer().hover(|s| s.bg(rgb(theme::hover()))))
+                                    .when(is_list, |d| d.cursor_default().tooltip(|_, cx| cx.new(|_| crate::Tip("Not used in List layout".into())).into()))
                                     .text_size(u(13.))
                                     .text_color(rgb(theme::text()))
                                     .child("−")
@@ -2346,8 +2437,8 @@ impl Library {
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(rgb(theme::hover())))
+                                    .when(!is_list, |d| d.cursor_pointer().hover(|s| s.bg(rgb(theme::hover()))))
+                                    .when(is_list, |d| d.cursor_default().tooltip(|_, cx| cx.new(|_| crate::Tip("Not used in List layout".into())).into()))
                                     .text_size(u(13.))
                                     .text_color(rgb(theme::text()))
                                     .child("+")
@@ -2495,7 +2586,8 @@ impl Library {
                             .flex()
                             .flex_col()
                             .gap(u(6.))
-                            .child(div().font_family(crate::fonts::mono()).text_size(u(10.)).text_color(rgb(theme::faint())).child("COVER BADGES"))
+                            .when(is_list, |d| d.opacity(0.45))
+                            .child(div().font_family(crate::fonts::mono()).text_size(u(10.)).text_color(rgb(theme::faint())).child(if is_list { "COVER BADGES · GLOBAL (GRID ONLY)" } else { "COVER BADGES · GLOBAL" }))
                             .child(
                                 div()
                                     .flex()
@@ -2695,7 +2787,7 @@ impl Library {
                     ))
                     .child(switch_row(
                         "dm-empty-cats",
-                        "Show empty categories",
+                        "Show empty categories (when filtering)",
                         empty_cats,
                         None,
                         Box::new(cx.listener(|this, _, _, cx| {
@@ -2756,7 +2848,7 @@ impl Library {
                     .into_any_element()
             }
         };
-        let panel = crate::ui::apply_overlay_rim_stateful(
+        let mut panel = crate::ui::apply_overlay_rim_stateful(
             div()
                 .id("display-menu")
                 .relative()
@@ -2823,11 +2915,28 @@ impl Library {
                             cx.notify();
                         }))
                 })),
-        )
-        // Fixed zero-scroll body
-        .child(div().p(u(12.)).min_h(u(296.)).child(body))
-        // Pinned footer
-        .child(
+        );
+        // Pinned header/tabs/footer with viewport-clamped scrollable body
+        let dm_max_h = (self.vp_h - 210.).clamp(140., 380.);
+        let dm_gutter = crate::ui::dynamic_scroll_gutter(f32::from(self.display_scroll.max_offset().y));
+        panel = panel.child(
+            div()
+                .relative()
+                .child(
+                    div()
+                        .id("display-menu-scroll")
+                        .track_scroll(&self.display_scroll)
+                        .min_h(u(200.))
+                        .max_h(u(dm_max_h))
+                        .overflow_y_scroll()
+                        .pl(u(12.))
+                        .pr(u(12. + dm_gutter))
+                        .py(u(12.))
+                        .child(body),
+                )
+                .child(crate::scrollbar("display-menu-bar", self.display_scroll.clone())),
+        );
+        panel = panel.child(
             div()
                 .px(u(12.))
                 .py(u(9.))
@@ -2919,6 +3028,7 @@ impl Render for Library {
         }
         let animating_panel = crate::panel_is_animating();
         let width = if animating_panel { crate::content_width_target(window) } else { crate::content_width(window) };
+        self.vp_h = f32::from(crate::titlebar::viewport(window).height) / crate::zoom().max(0.5);
         if !animating_panel && self.flip_anim.as_ref().is_some_and(|(s, _)| s.elapsed() >= crate::PANEL_SLIDE) {
             self.flip_anim = None;
         }
@@ -3205,10 +3315,6 @@ impl Render for Library {
             let labels: Vec<String> = std::iter::once("All".to_string()).chain(self.shelves.iter().map(|c| c.name.clone())).collect();
             let at = self.category.and_then(|id| self.shelves.iter().position(|c| c.id == id)).map_or(0, |p| p + 1);
             self.dial_labels = Some((labels, at));
-            let dupe_set = self.show_dupes.then_some(&self.dupe_indices);
-            let matching_indices: Vec<usize> = (0..self.library_len)
-                .filter(|&i| self.matches_filters_for(i, dupe_set, cx))
-                .collect();
             let scope_set: HashSet<usize> = (0..self.library_len)
                 .filter(|&i| {
                     let s = &self.series[i];
@@ -3220,10 +3326,23 @@ impl Render for Library {
                         && (smart_query_active.is_empty() || matches_smart_query_ov(s, ov, &smart_query_active))
                 })
                 .collect();
+            let mut scoped_dupes: HashSet<usize> = HashSet::new();
             let (dg_n, de_n) = self.dupe_groups_all.iter().fold((0usize, 0usize), |(gn, en), grp| {
-                let hit = grp.iter().filter(|idx| scope_set.contains(idx)).count();
-                if hit >= 2 { (gn + 1, en + hit) } else { (gn, en) }
+                let hits: Vec<usize> = grp.iter().copied().filter(|idx| scope_set.contains(idx)).collect();
+                if hits.len() >= 2 {
+                    scoped_dupes.extend(hits.iter().copied());
+                    (gn + 1, en + hits.len())
+                } else {
+                    (gn, en)
+                }
             });
+            if self.show_dupes && self.dupe_groups_all.is_empty() && !self.dupes_open {
+                self.show_dupes = false;
+            }
+            let dupe_set = self.show_dupes.then_some(&scoped_dupes);
+            let matching_indices: Vec<usize> = (0..self.library_len)
+                .filter(|&i| self.matches_filters_for(i, dupe_set, cx))
+                .collect();
             self.dupe_group_count = dg_n;
             self.dupe_count = de_n;
             let mut cat_counts: HashMap<i64, usize> = HashMap::new();
@@ -3926,7 +4045,7 @@ impl Render for Library {
                                             .track_scroll(&self.smart_scroll)
                                             .max_h(u(240.))
                                             .overflow_y_scroll()
-                                            .pr(u(14.))
+                                            .pr(u(crate::ui::dynamic_scroll_gutter(f32::from(self.smart_scroll.max_offset().y))))
                                             .flex()
                                             .flex_col()
                                             .gap(u(6.))
@@ -4099,27 +4218,60 @@ impl Render for Library {
                                             .track_scroll(&self.presets_scroll)
                                             .max_h(u(260.))
                                             .overflow_y_scroll()
-                                            .pr(u(14.))
+                                            .pr(u(crate::ui::dynamic_scroll_gutter(f32::from(self.presets_scroll.max_offset().y))))
                                             .flex()
                                             .flex_col()
                                             .gap(u(6.))
                                             .children(existing.into_iter().map(|pr| {
                                         let del_id = pr.id;
                                         let apply_pr = pr.clone();
+                                        let sort_kind = Sort::from_key(&pr.sort);
                                         let mut parts = vec![
-                                            Sort::from_key(&pr.sort).label().to_string(),
-                                            if pr.reversed { "reversed" } else { "normal" }.into(),
+                                            sort_kind.label().to_string(),
+                                            sort_kind.directions()[usize::from(pr.reversed)].into(),
                                             Display::from_key(&pr.display).label().into(),
                                             CardSize::from_key(&pr.size).label().into(),
                                         ];
                                         if !pr.filter.is_empty() {
-                                            parts.push(pr.filter.clone());
+                                            let flt_labels: Vec<String> = pr
+                                                .filter
+                                                .split(',')
+                                                .filter_map(|tok| {
+                                                    let tok = tok.trim();
+                                                    if tok.is_empty() {
+                                                        return None;
+                                                    }
+                                                    let (neg, key) = tok.strip_prefix('-').map_or((false, tok), |r| (true, r));
+                                                    let f = Filter::from_key(key);
+                                                    if f == Filter::All {
+                                                        return None;
+                                                    }
+                                                    Some(if neg { format!("Not {}", f.label()) } else { f.label().to_string() })
+                                                })
+                                                .collect();
+                                            if !flt_labels.is_empty() {
+                                                parts.push(flt_labels.join(", "));
+                                            }
                                         }
                                         if pr.filter_or {
                                             parts.push("OR".into());
                                         }
                                         if !pr.tracker_statuses.is_empty() {
-                                            parts.push(format!("{} tracked", pr.tracker_statuses.len()));
+                                            let tr_names: Vec<&str> = pr
+                                                .tracker_statuses
+                                                .iter()
+                                                .filter_map(|&b| match b {
+                                                    1 => Some("Reading"),
+                                                    2 => Some("Completed"),
+                                                    3 => Some("On hold"),
+                                                    4 => Some("Dropped"),
+                                                    5 => Some("Plan to read"),
+                                                    _ => None,
+                                                })
+                                                .collect();
+                                            if !tr_names.is_empty() {
+                                                parts.push(format!("Tracker: {}", tr_names.join(", ")));
+                                            }
                                         }
                                         if !pr.query.is_empty() {
                                             parts.push(format!("\"{}\"", pr.query));
@@ -4134,7 +4286,7 @@ impl Render for Library {
                                                     .flex_1()
                                                     .min_w_0()
                                                     .child(div().truncate().text_size(u(13.)).font_weight(FontWeight::MEDIUM).child(pr.name))
-                                                    .child(div().truncate().font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(theme::faint())).child(summary)),
+                                                    .child(div().font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(theme::faint())).child(summary)),
                                             )
                                             .child(crate::ui::action_button_compact(SharedString::from(format!("preset-apply-{del_id}")), "Apply", crate::ui::ButtonTone::Primary).on_click(cx.listener(move |this, _, _, cx| {
                                                 this.apply_preset(&apply_pr, cx);
@@ -4180,6 +4332,11 @@ impl Render for Library {
                                 .flex()
                                 .justify_end()
                                 .gap(u(8.))
+                                .child(crate::ui::action_button("presets-cancel", "Cancel", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
+                                    this.presets_open = false;
+                                    this.preset_err.clear();
+                                    cx.notify();
+                                })))
                                 .child(crate::ui::action_button("presets-save", "Save current view", crate::ui::ButtonTone::Primary).on_click(cx.listener(|this, _, _, cx| {
                                     this.save_view_preset(cx);
                                 }))),
@@ -4192,10 +4349,20 @@ impl Render for Library {
         let (top_bulk, bot_bulk) = if top_strip { (bulk_el, None) } else { (None, bulk_el) };
         let top = self.list.logical_scroll_top();
         let top_ix = top.item_ix;
-        if top_ix > 0 && (self.skipped_open || self.update_menu_open || self.upd_filters_open) {
-            self.skipped_open = false;
-            self.update_menu_open = false;
-            self.upd_filters_open = false;
+        let scrolled = top.item_ix != self.last_scroll.item_ix
+            || (f32::from(top.offset_in_item - self.last_scroll.offset_in_item)).abs() > 4.;
+        if scrolled {
+            self.last_scroll = top;
+            self.sort_open = false;
+            self.display_open = false;
+            self.filter_open = false;
+            self.group_open = false;
+            self.tools_open = false;
+            self.close_updates_popovers();
+            if !self.ac_matches.is_empty() {
+                self.ac_matches.clear();
+                self.ac_index = 0;
+            }
         }
         let sticky_day = if self.updates_page && use_day_headers {
             if top_ix > 0 && !matches!(self.items.get(top_ix), Some(Item::LoadMoreUpdates(_))) {

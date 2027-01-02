@@ -30,11 +30,17 @@ impl Library {
         cx.notify();
     }
 
-    fn update_category(&mut self, cat_id: i64, cx: &mut Context<Self>) {
+    pub(super) fn close_updates_popovers(&mut self) {
+        self.skipped_open = false;
         self.update_menu_open = false;
+        self.upd_filters_open = false;
+    }
+
+    pub(super) fn update_category(&mut self, cat_id: i64, cx: &mut Context<Self>) {
+        self.close_updates_popovers();
         let keys: BTreeSet<SeriesKey> = self.series[..self.library_len]
             .iter()
-            .filter(|s| s.categories.contains(&cat_id) && s.source != crate::local::SOURCE_ID)
+            .filter(|s| s.categories.contains(&cat_id) && s.source != crate::local::SOURCE_ID && !self.is_hidden(s, cx))
             .map(|s| (s.source.clone(), s.url().to_string()))
             .collect();
         if !keys.is_empty() {
@@ -56,7 +62,7 @@ impl Library {
                 .map(|c| {
                     let mut n = 0usize;
                     let mut paused = 0usize;
-                    for s in self.series[..self.library_len].iter().filter(|s| s.categories.contains(&c.id) && s.source != crate::local::SOURCE_ID) {
+                    for s in self.series[..self.library_len].iter().filter(|s| s.categories.contains(&c.id) && s.source != crate::local::SOURCE_ID && !self.is_hidden(s, cx)) {
                         n += 1;
                         if store.prefs().pauses(s) {
                             paused += 1;
@@ -67,7 +73,7 @@ impl Library {
                 .collect();
             let mut total = 0usize;
             let mut paused_total = 0usize;
-            for s in self.series[..self.library_len].iter().filter(|s| s.source != crate::local::SOURCE_ID) {
+            for s in self.series[..self.library_len].iter().filter(|s| s.source != crate::local::SOURCE_ID && !self.is_hidden(s, cx)) {
                 total += 1;
                 if store.prefs().pauses(s) {
                     paused_total += 1;
@@ -187,8 +193,9 @@ impl Library {
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
                             let just_closed = this.update_menu_closed.is_some_and(|t| t.elapsed() < Duration::from_millis(300));
-                            this.skipped_open = false;
-                            this.update_menu_open = !this.update_menu_open && !just_closed;
+                            let next = !this.update_menu_open && !just_closed;
+                            this.close_updates_popovers();
+                            this.update_menu_open = next;
                             cx.notify();
                         })),
                 )
@@ -258,8 +265,7 @@ impl Library {
         if self.checking.is_some() {
             return;
         }
-        self.skipped_open = false;
-        self.update_menu_open = false;
+        self.close_updates_popovers();
         let today = crate::time::local_day(now_ms());
         let full = only.is_none();
         let mut smart_skipped = 0usize;
@@ -749,8 +755,9 @@ impl Library {
                     crate::ui::action_button("skipped-btn", lbl, crate::ui::ButtonTone::Danger)
                         .on_click(cx.listener(|this, _, _, cx| {
                             let just_closed = this.skipped_closed.is_some_and(|t| t.elapsed() < Duration::from_millis(300));
-                            this.update_menu_open = false;
-                            this.skipped_open = !this.skipped_open && !just_closed;
+                            let next = !this.skipped_open && !just_closed;
+                            this.close_updates_popovers();
+                            this.skipped_open = next;
                             cx.notify();
                         })),
                 )
@@ -785,7 +792,10 @@ impl Library {
             .child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(self.store.read(cx).display_title(&s.source, s.url(), s.title()).to_string()))
             .child(div().truncate().text_size(u(12.)).text_color(rgb(theme::muted())).child(s.source_name.clone()))
             .child(div().id(("failure", i)).text_size(u(13.)).line_height(u(17.)).line_clamp(2).text_ellipsis().text_color(rgb(theme::danger_text()))
-                .child(message.clone()).tooltip(move |_, cx| cx.new(|_| crate::Tip(message.clone().into())).into()))
+                .child(message.clone()).tooltip({
+                    let tip_msg = message.clone();
+                    move |_, cx| cx.new(|_| crate::Tip(tip_msg.clone().into())).into()
+                }))
             .child(div().mt_auto().flex().gap(u(6.))
                 .child(crate::ui::action_button_compact(("retry-update", i), "Retry", crate::ui::ButtonTone::Primary).when(busy, |d| d.opacity(0.45).cursor_default())
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -817,6 +827,12 @@ impl Library {
                     this.errors.open = false;
                     this.open(i, cx);
                 })))
+                .child(crate::ui::action_button_compact(("copy-update", i), "Copy", crate::ui::ButtonTone::Secondary).on_click({
+                    let label = format!("{} — {}: {}", self.store.read(cx).display_title(&s.source, s.url(), s.title()), s.source_name, message);
+                    cx.listener(move |_, _, _, cx| {
+                        cx.write_clipboard(gpui::ClipboardKind::Standard, gpui::ClipboardItem::new_string(label.clone()));
+                    })
+                }))
                 .child(crate::ui::action_button_compact(("clear-update", i), "Clear", crate::ui::ButtonTone::Secondary).on_click(cx.listener(move |this, _, _, cx| {
                     this.errors.messages.remove(&clear_key);
                     this.save_update_errors();
@@ -853,6 +869,17 @@ impl Library {
                             this.check_targets(Some(keys), cx);
                         }
                     })))
+                .child(crate::ui::action_button_compact("copy-all-errors", "Copy all", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
+                    let store = this.store.read(cx);
+                    let text: String = this.error_rows.iter().filter_map(|&i| {
+                        let s = this.series.get(i)?;
+                        let msg = this.errors.messages.get(&this.key_of(i))?;
+                        Some(format!("{} — {}: {msg}", store.display_title(&s.source, s.url(), s.title()), s.source_name))
+                    }).collect::<Vec<_>>().join("\n");
+                    if !text.is_empty() {
+                        cx.write_clipboard(gpui::ClipboardKind::Standard, gpui::ClipboardItem::new_string(text));
+                    }
+                })))
                 .child(crate::ui::action_button_compact("clear-errors", "Clear all", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
                     this.errors.messages.clear();
                     this.save_update_errors();

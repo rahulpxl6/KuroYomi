@@ -91,10 +91,11 @@ pub(super) enum DownloadSet {
 }
 
 impl DownloadSet {
-    // Source order is newest first. Apply the limit after excluding queued and saved chapters.
-    pub(super) fn select(self, len: usize, available: impl Fn(usize) -> Option<(bool, bool)>) -> Vec<usize> {
+    // Apply the limit after excluding queued and saved chapters, queuing oldest first.
+    pub(super) fn select(self, len: usize, oldest_first: bool, available: impl Fn(usize) -> Option<(bool, bool)>) -> Vec<usize> {
         let limit = if let Self::Next(n) = self { n } else { usize::MAX };
-        (0..len).rev().filter(|&i| available(i).is_some_and(|(read, bookmarked)| match self {
+        let indices: Vec<usize> = if oldest_first { (0..len).collect() } else { (0..len).rev().collect() };
+        indices.into_iter().filter(|&i| available(i).is_some_and(|(read, bookmarked)| match self {
             Self::Next(_) | Self::Unread => !read,
             Self::Bookmarked => bookmarked,
             Self::All => true,

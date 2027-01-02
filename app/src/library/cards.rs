@@ -147,10 +147,8 @@ impl Library {
                 let page = if p.pages == 0 { 0. } else { ((p.page + 1) as f32 / p.pages as f32).min(1.) };
                 let ch_label = if w >= 360. {
                     p.chapter_name.clone()
-                } else if let Some(rest) = p.chapter_name.strip_prefix("Chapter ") {
-                    format!("Ch. {rest}")
                 } else {
-                    p.chapter_name.clone()
+                    crate::manga::short_chapter_label(&p.chapter_name)
                 };
                 let page_label = if p.pages > 0 {
                     format!("page {} of {}", p.page + 1, p.pages)
@@ -222,6 +220,7 @@ impl Library {
                                     .line_height(u(19.5))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .truncate()
+                                    .hover(|s| s.underline())
                                     .child(disp_title)
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.open(ix, cx);
@@ -371,28 +370,34 @@ impl Library {
                                 .children(cards),
                         )
                         .when(overflows, |d| {
-                            d.child(shelf_arrow(
-                                "continue-reading-prev",
-                                "prev",
-                                true,
-                                "continue-reading",
-                                cx.listener(move |this, _, _, cx| {
-                                    this.page_continue_read(-1, cx);
-                                    cx.notify();
-                                    cx.stop_propagation();
-                                }),
-                            ))
-                            .child(shelf_arrow(
-                                "continue-reading-next",
-                                "next",
-                                false,
-                                "continue-reading",
-                                cx.listener(move |this, _, _, cx| {
-                                    this.page_continue_read(1, cx);
-                                    cx.notify();
-                                    cx.stop_propagation();
-                                }),
-                            ))
+                            d.child(
+                                shelf_arrow(
+                                    "continue-reading-prev",
+                                    "prev",
+                                    true,
+                                    "continue-reading",
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.page_continue_read(-1, cx);
+                                        cx.notify();
+                                        cx.stop_propagation();
+                                    }),
+                                )
+                                .left(u(-16.)),
+                            )
+                            .child(
+                                shelf_arrow(
+                                    "continue-reading-next",
+                                    "next",
+                                    false,
+                                    "continue-reading",
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.page_continue_read(1, cx);
+                                        cx.notify();
+                                        cx.stop_propagation();
+                                    }),
+                                )
+                                .right(u(-16.)),
+                            )
                         }),
                 )
             })
@@ -812,12 +817,16 @@ impl Library {
                 )
             })
             .when(show_resume, |d| {
-                let resume_bottom = if scrim && !self.cards.hide_subtitle {
-                    70.
+                let title_h_est = title_clamp as f32 * 16.;
+                let extra_h = if scrim && !self.cards.hide_subtitle {
+                    18.
                 } else if has_inline_chips {
-                    74.
-                } else if display == Display::Compact || scrim {
-                    54.
+                    if cover_w < 140. { 38. } else { 20. }
+                } else {
+                    0.
+                };
+                let resume_bottom = if display == Display::Compact || scrim {
+                    8. + title_h_est + 2. + extra_h
                 } else {
                     8.
                 };
@@ -967,20 +976,16 @@ impl Library {
         let dense = r.families.updates == crate::design::Variant::C && self.updates_view == UpdatesView::Compact;
         let narrow = self.width / crate::zoom().max(0.5) < 860.;
         let image = (!dense).then(|| self.cover_of(si, cx)).flatten();
-        let (rel_ts, date_fmt) = {
+        let (rel_ts, date_fmt, scan_mode) = {
             let p = self.store.read(cx).prefs();
-            (p.use_relative_timestamps(), p.date_format.clone())
+            (p.use_relative_timestamps(), p.date_format.clone(), p.scanlator_display.clone())
         };
         let s = &self.series[si];
         let saved = self.on_disk(s, ci);
         let read = self.read_flags[&si][ci];
         let ch = &s.chapters[ci];
         let ch_name = ch["name"].as_str().unwrap_or("Chapter").to_string();
-        let scan_lbl = ch["scanlator"]
-            .as_str()
-            .map(str::trim)
-            .filter(|v| !v.is_empty() && !v.eq_ignore_ascii_case("unknown"))
-            .unwrap_or("");
+        let scan_lbl = format_scanlator(ch["scanlator"].as_str().unwrap_or(""), &scan_mode);
         let ch_display = if scan_lbl.is_empty() { ch_name.clone() } else { format!("{ch_name} • {scan_lbl}") };
         let ch_val = ch.clone();
         let when = ch["dateUpload"]
@@ -1019,82 +1024,48 @@ impl Library {
         } else {
             crate::ui::RowRail::Unread
         };
-        let dl_or_saved = if saved {
-            div()
-                .w(u(56.))
-                .flex_none()
-                .flex()
-                .justify_center()
-                .child(crate::ui::status_pill("Saved", crate::ui::StatusTone::Ok).w_full().justify_center())
-                .into_any_element()
-        } else if let Some(crate::downloads::State::Running(d, n)) = dl_state {
-            let pct = ((d as f32 / n.max(1) as f32) * 100.).round() as usize;
-            div()
-                .w(u(56.))
-                .flex_none()
-                .flex()
-                .justify_center()
-                .child(crate::ui::status_pill(format!("{pct}%"), crate::ui::StatusTone::Accent).w_full().justify_center())
-                .into_any_element()
-        } else if matches!(dl_state, Some(crate::downloads::State::Queued)) {
-            div()
-                .w(u(56.))
-                .flex_none()
-                .flex()
-                .justify_center()
-                .child(crate::ui::status_pill("Queued", crate::ui::StatusTone::Neutral).w_full().justify_center())
-                .into_any_element()
-        } else if matches!(dl_state, Some(crate::downloads::State::Failed(_))) {
-            let retry_sid = ch_src_info.id.clone();
-            let retry_url = ch["url"].as_str().unwrap_or_default().to_string();
-            crate::ui::action_button_compact(SharedString::from(format!("upd-retry-{u_ix}")), "Retry", crate::ui::ButtonTone::Danger)
-                .w(u(56.))
-                .flex_none()
-                .justify_center()
-                .on_click(cx.listener(move |_, _, _, cx| {
-                    cx.stop_propagation();
-                    crate::downloads::get(cx).update(cx, |d, cx| d.retry_key(&retry_sid, &retry_url, cx));
-                }))
-                .into_any_element()
-        } else if ch_installed {
-            crate::ui::action_button_compact(SharedString::from(format!("upd-dl-{u_ix}")), "DL", crate::ui::ButtonTone::Secondary)
-                .w(u(56.))
-                .flex_none()
-                .justify_center()
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    cx.stop_propagation();
-                    let s = &this.series[si];
-                    let ch = s.chapters[ci].clone();
-                    let source = {
-                        let reg = this.registry.read(cx);
-                        let base = reg.source_or_saved(&s.source, &s.source_name);
-                        reg.source_for_chapter(&base, &ch)
-                    };
-                    if !source.installed {
-                        return;
-                    }
-                    let job = crate::downloads::Job { source, title: s.title().to_string(), manga: s.manga.clone(), chapter: ch };
-                    crate::downloads::get(cx).update(cx, |d, cx| d.enqueue(vec![job], cx));
-                }))
-                .into_any_element()
-        } else {
-            div().w(u(56.)).flex_none().into_any_element()
-        };
+        let dl_or_saved = dl_or_saved_slot(
+            SharedString::from(format!("upd-dl-{u_ix}")),
+            SharedString::from(format!("upd-retry-{u_ix}")),
+            saved,
+            dl_state,
+            ch_installed,
+            "DL",
+            Some((ch_src_info.id.clone(), ch["url"].as_str().unwrap_or_default().to_string())),
+            cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                let s = &this.series[si];
+                let ch = s.chapters[ci].clone();
+                let source = {
+                    let reg = this.registry.read(cx);
+                    let base = reg.source_or_saved(&s.source, &s.source_name);
+                    reg.source_for_chapter(&base, &ch)
+                };
+                if !source.installed {
+                    return;
+                }
+                let job = crate::downloads::Job { source, title: s.title().to_string(), manga: s.manga.clone(), chapter: ch };
+                crate::downloads::get(cx).update(cx, |d, cx| d.enqueue(vec![job], cx));
+            }),
+        );
         let row_h = if narrow { 58. } else if dense { r.row_height_px.max(34.) } else { 48. };
         let read_slot = if read {
             div()
                 .w(u(52.))
+                .h(u(26.))
                 .flex_none()
                 .flex()
+                .items_center()
                 .justify_center()
                 .text_size(u(10.5))
                 .text_color(rgb(theme::faint()))
-                .child("Done")
+                .child("Read")
                 .into_any_element()
         } else {
             let ch_val = ch_val.clone();
             crate::ui::action_button_compact(SharedString::from(format!("upd-mk-{u_ix}")), "Read", crate::ui::ButtonTone::Secondary)
                 .w(u(52.))
+                .h(u(26.))
                 .flex_none()
                 .justify_center()
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -1105,6 +1076,7 @@ impl Library {
                 }))
                 .into_any_element()
         };
+        let dim_read = self.cards.dim_done && read;
         let row_inner = crate::ui::apply_row_rail(
             div()
                 .id(("upd-row", u_ix))
@@ -1121,7 +1093,6 @@ impl Library {
                         d.border_b_1().border_color(rgb(if r.row_hairline_rule { theme::rule() } else { theme::border() }))
                     })
                 })
-                .when(read, |d| d.opacity(0.55))
                 .cursor_pointer()
                 .hover(|d| d.bg(rgb(theme::hover()))),
             rail,
@@ -1130,13 +1101,14 @@ impl Library {
         let row_el = if r.row_card_style { crate::ui::apply_surface_rim(row_inner, &r, r.radii.card) } else { row_inner };
         let row_el = row_el
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.menu(si, ev.position, cx)))
-            .when(!dense, |d| d.child(div().flex_none().child(cover(image, "", 26., 36., 0))));
+            .when(!dense, |d| d.child(div().flex_none().when(dim_read, |c| c.opacity(0.55)).child(cover(image, "", 26., 36., 0))));
         let row_el = if narrow {
             let meta_line = if when.is_empty() {
                 format!("{ch_display} • {source_name}")
             } else {
                 format!("{ch_display} • {source_name} • {when}")
             };
+            let meta_tip = meta_line.clone();
             row_el.child(
                 div()
                     .flex_1()
@@ -1157,17 +1129,20 @@ impl Library {
                                     .truncate()
                                     .text_size(u(13.))
                                     .font_weight(FontWeight::SEMIBOLD)
+                                    .when(dim_read, |t| t.text_color(rgb(theme::muted())))
                                     .tooltip(move |_, cx| cx.new(|_| crate::Tip(title_tip.clone().into())).into())
                                     .child(title),
                             )
-                            .when(excluded, |d| d.child(crate::ui::status_pill("Excluded", crate::ui::StatusTone::Warn))),
+                            .when(excluded, |d| d.child(crate::ui::status_pill("Excluded", crate::ui::StatusTone::Warn).flex_none())),
                     )
                     .child(
                         div()
+                            .id(SharedString::from(format!("upd-meta-n-{u_ix}")))
                             .min_w_0()
                             .truncate()
                             .text_size(u(11.5))
                             .text_color(rgb(theme::muted()))
+                            .tooltip(move |_, cx| cx.new(|_| crate::Tip(meta_tip.clone().into())).into())
                             .child(meta_line),
                     ),
             )
@@ -1179,11 +1154,11 @@ impl Library {
                         .min_w(u(140.))
                         .flex()
                         .items_center()
-                        .gap(u(8.))
+                        .gap(u(10.))
                         .child(
                             div()
                                 .flex_1()
-                                .min_w(u(120.))
+                                .min_w_0()
                                 .flex()
                                 .items_center()
                                 .gap(u(6.))
@@ -1194,19 +1169,21 @@ impl Library {
                                         .truncate()
                                         .text_size(u(if dense { 12.5 } else { 13. }))
                                         .font_weight(FontWeight::SEMIBOLD)
+                                        .when(dim_read, |t| t.text_color(rgb(theme::muted())))
                                         .tooltip(move |_, cx| cx.new(|_| crate::Tip(title_tip.clone().into())).into())
                                         .child(title),
                                 )
-                                .when(excluded, |d| d.child(crate::ui::status_pill("Excluded", crate::ui::StatusTone::Warn))),
+                                .when(excluded, |d| d.child(crate::ui::status_pill("Excluded", crate::ui::StatusTone::Warn).flex_none())),
                         )
                         .child(
                             div()
                                 .id(SharedString::from(format!("upd-ch-{u_ix}")))
-                                .w(u(200.))
-                                .flex_none()
+                                .flex_1()
+                                .min_w(u(120.))
+                                .max_w(u(420.))
                                 .truncate()
                                 .text_size(u(if dense { 12. } else { 12.5 }))
-                                .text_color(rgb(theme::muted()))
+                                .text_color(rgb(if dim_read { theme::faint() } else { theme::muted() }))
                                 .tooltip(move |_, cx| cx.new(|_| crate::Tip(ch_tip.clone().into())).into())
                                 .child(ch_display),
                         ),
@@ -1289,6 +1266,13 @@ impl Library {
         let dl_label = if dl_chapters.len() > 1 { "DL all" } else { "DL" };
         let grouped_card = r.row_card_style || r.families.updates == crate::design::Variant::B;
         let row_h = if dense { r.row_height_px.max(36.) } else { 62. };
+        let dim_grp = self.cards.dim_done && fresh_n == 0;
+        let dl_state_grp = (!all_saved && !dl_chapters.is_empty()).then(|| {
+            let dl_store = crate::downloads::get(cx).read(cx);
+            let reg = self.registry.read(cx);
+            let base = reg.source_or_saved(&s.source, &s.source_name);
+            group_dl_state(&dl_chapters, s, &base, reg, dl_store)
+        }).flatten();
         let row_inner = crate::ui::apply_row_rail(
             div()
                 .id(("gdrop", gi))
@@ -1305,7 +1289,6 @@ impl Library {
                         d.border_b_1().border_color(rgb(if r.row_hairline_rule { theme::rule() } else { theme::border() }))
                     })
                 })
-                .when(fresh_n == 0, |d| d.opacity(0.55))
                 .cursor_pointer()
                 .hover(|d| d.bg(rgb(theme::hover()))),
             rail,
@@ -1313,7 +1296,7 @@ impl Library {
         );
         let row_el = if grouped_card { crate::ui::apply_surface_rim(row_inner, &r, r.radii.card) } else { row_inner };
         let read_slot = if mark_chapters.is_empty() {
-            div().w(u(52.)).flex_none().into_any_element()
+            div().w(u(52.)).h(u(26.)).flex_none().into_any_element()
         } else {
             crate::ui::action_button_compact(SharedString::from(format!("gd-mk-{gi}")), "Read", crate::ui::ButtonTone::Secondary)
                 .w(u(52.))
@@ -1329,60 +1312,54 @@ impl Library {
                 }))
                 .into_any_element()
         };
-        let dl_slot = if all_saved {
-            div()
-                .w(u(58.))
-                .flex_none()
-                .flex()
-                .justify_center()
-                .child(crate::ui::status_pill("Saved", crate::ui::StatusTone::Ok).w_full().h(u(26.)).justify_center())
-                .into_any_element()
-        } else if any_installable {
-            crate::ui::action_button_compact(SharedString::from(format!("gd-dl-{gi}")), dl_label, crate::ui::ButtonTone::Secondary)
-                .w(u(58.))
-                .h(u(26.))
-                .flex_none()
-                .justify_center()
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    cx.stop_propagation();
-                    let s = &this.series[si];
-                    let reg = this.registry.read(cx);
-                    let base = reg.source_or_saved(&s.source, &s.source_name);
-                    let jobs: Vec<_> = dl_chapters
-                        .iter()
-                        .rev()
-                        .filter_map(|&ci| {
-                            let ch = s.chapters[ci].clone();
-                            let source = reg.source_for_chapter(&base, &ch);
-                            source.installed.then(|| crate::downloads::Job {
-                                source,
-                                title: s.title().to_string(),
-                                manga: s.manga.clone(),
-                                chapter: ch,
-                            })
+        let dl_retry_key = dl_state_grp.as_ref().and_then(|(k, _)| k.clone());
+        let dl_slot = dl_or_saved_slot(
+            SharedString::from(format!("gd-dl-{gi}")),
+            SharedString::from(format!("gd-retry-{gi}")),
+            all_saved,
+            dl_state_grp.and_then(|(_, st)| st),
+            any_installable,
+            dl_label,
+            dl_retry_key,
+            cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                let s = &this.series[si];
+                let reg = this.registry.read(cx);
+                let base = reg.source_or_saved(&s.source, &s.source_name);
+                let jobs: Vec<_> = dl_chapters
+                    .iter()
+                    .rev()
+                    .filter_map(|&ci| {
+                        let ch = s.chapters[ci].clone();
+                        let source = reg.source_for_chapter(&base, &ch);
+                        source.installed.then(|| crate::downloads::Job {
+                            source,
+                            title: s.title().to_string(),
+                            manga: s.manga.clone(),
+                            chapter: ch,
                         })
-                        .collect();
-                    if !jobs.is_empty() {
-                        crate::downloads::get(cx).update(cx, |d, cx| d.enqueue(jobs, cx));
-                    }
-                }))
-                .into_any_element()
-        } else {
-            div().w(u(58.)).flex_none().into_any_element()
-        };
+                    })
+                    .collect();
+                if !jobs.is_empty() {
+                    crate::downloads::get(cx).update(cx, |d, cx| d.enqueue(jobs, cx));
+                }
+            }),
+        );
+        let sub_tip = sub.clone();
         div()
             .w_full()
             .px(u(PAD))
             .child(
                 row_el
                     .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.menu(si, ev.position, cx)))
-                    .when(!dense, |d| d.child(div().flex_none().child(cover(image, "", 36., 50., 0))))
+                    .when(!dense, |d| d.child(div().flex_none().when(dim_grp, |c| c.opacity(0.55)).child(cover(image, "", 36., 50., 0))))
                     .when(dense, |d| {
                         let t_tip = title.clone();
+                        let s_tip = sub_tip.clone();
                         d.child(
                             div()
                                 .flex_1()
-                                .min_w(u(120.))
+                                .min_w_0()
                                 .max_w(u(360.))
                                 .flex()
                                 .items_center()
@@ -1394,15 +1371,28 @@ impl Library {
                                         .truncate()
                                         .text_size(u(12.5))
                                         .font_weight(FontWeight::SEMIBOLD)
+                                        .when(dim_grp, |t| t.text_color(rgb(theme::muted())))
                                         .tooltip(move |_, cx| cx.new(|_| crate::Tip(t_tip.clone().into())).into())
                                         .child(title.clone()),
                                 )
-                                .when(any_excluded, |d| d.child(crate::ui::status_pill("Excluded", crate::ui::StatusTone::Warn))),
+                                .when(any_excluded, |d| d.child(crate::ui::status_pill("Excluded", crate::ui::StatusTone::Warn).flex_none())),
                         )
-                        .child(div().flex_1().min_w_0().truncate().font_family(crate::fonts::mono()).text_size(u(11.5)).text_color(rgb(theme::muted())).child(sub.clone()))
+                        .child(
+                            div()
+                                .id(("gdrop-sub", gi))
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .font_family(crate::fonts::mono())
+                                .text_size(u(11.5))
+                                .text_color(rgb(theme::muted()))
+                                .tooltip(move |_, cx| cx.new(|_| crate::Tip(s_tip.clone().into())).into())
+                                .child(sub.clone()),
+                        )
                     })
                     .when(!dense, |d| {
                         let t_tip = title.clone();
+                        let s_tip = sub_tip.clone();
                         d.child(
                             div()
                                 .flex_1()
@@ -1423,12 +1413,22 @@ impl Library {
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_size(u(14.))
                                                 .truncate()
+                                                .when(dim_grp, |t| t.text_color(rgb(theme::muted())))
                                                 .tooltip(move |_, cx| cx.new(|_| crate::Tip(t_tip.clone().into())).into())
                                                 .child(title),
                                         )
-                                        .when(any_excluded, |d| d.child(crate::ui::status_pill("Excluded", crate::ui::StatusTone::Warn))),
+                                        .when(any_excluded, |d| d.child(crate::ui::status_pill("Excluded", crate::ui::StatusTone::Warn).flex_none())),
                                 )
-                                .child(div().font_family(crate::fonts::mono()).text_size(u(11.5)).text_color(rgb(theme::muted())).truncate().child(sub)),
+                                .child(
+                                    div()
+                                        .id(("gdrop-sub2", gi))
+                                        .font_family(crate::fonts::mono())
+                                        .text_size(u(11.5))
+                                        .text_color(rgb(theme::muted()))
+                                        .truncate()
+                                        .tooltip(move |_, cx| cx.new(|_| crate::Tip(s_tip.clone().into())).into())
+                                        .child(sub),
+                                ),
                         )
                     })
                     .when(total > 1, |d| {
@@ -1487,18 +1487,14 @@ impl Library {
 
     pub(super) fn grouped_sub_row(&mut self, gi: usize, ci: usize, cx: &mut Context<Self>) -> AnyElement {
         let si = self.grouped_drops[gi].0;
-        let (rel_ts, date_fmt) = {
+        let (rel_ts, date_fmt, scan_mode) = {
             let p = self.store.read(cx).prefs();
-            (p.use_relative_timestamps(), p.date_format.clone())
+            (p.use_relative_timestamps(), p.date_format.clone(), p.scanlator_display.clone())
         };
         let s = &self.series[si];
         let ch = &s.chapters[ci];
         let ch_name = ch["name"].as_str().unwrap_or("Chapter").to_string();
-        let scan_lbl = ch["scanlator"]
-            .as_str()
-            .map(str::trim)
-            .filter(|v| !v.is_empty() && !v.eq_ignore_ascii_case("unknown"))
-            .unwrap_or("");
+        let scan_lbl = format_scanlator(ch["scanlator"].as_str().unwrap_or(""), &scan_mode);
         let ch_display = if scan_lbl.is_empty() { ch_name } else { format!("{ch_name} • {scan_lbl}") };
         let ch_tip = ch_display.clone();
         let ch_val = ch.clone();
@@ -1517,11 +1513,19 @@ impl Library {
                     !scan.is_empty() && full.hidden_scanlators.iter().any(|h| h == scan)
                 })
         };
-        let ch_installed = {
+        let ch_src_info = {
             let reg = self.registry.read(cx);
             let base = reg.source_or_saved(&s.source, &s.source_name);
-            reg.source_for_chapter(&base, ch).installed
+            reg.source_for_chapter(&base, ch)
         };
+        let ch_installed = ch_src_info.installed;
+        let dl_state = (!saved)
+            .then(|| {
+                let ch_url = ch["url"].as_str().unwrap_or_default();
+                crate::downloads::get(cx).read(cx).state(&ch_src_info.id, ch_url).cloned()
+            })
+            .flatten();
+        let dim_read = self.cards.dim_done && read;
         let r = crate::design::resolved();
         let dense = r.families.updates == crate::design::Variant::C && self.updates_view == UpdatesView::Grouped;
         let row_inner = div()
@@ -1540,7 +1544,6 @@ impl Library {
                     d.border_b_1().border_color(rgb(if r.row_hairline_rule { theme::rule() } else { theme::border() }))
                 })
             })
-            .when(read, |d| d.opacity(0.55))
             .cursor_pointer()
             .hover(|d| d.bg(rgb(theme::hover())));
         let row = (if r.row_card_style { crate::ui::apply_surface_rim(row_inner, &r, r.radii.ctrl) } else { row_inner })
@@ -1552,14 +1555,14 @@ impl Library {
                     .min_w_0()
                     .truncate()
                     .text_size(u(12.5))
-                    .text_color(rgb(theme::body()))
+                    .text_color(rgb(if dim_read { theme::faint() } else { theme::body() }))
                     .tooltip(move |_, cx| cx.new(|_| crate::Tip(ch_tip.clone().into())).into())
                     .child(ch_display),
             )
-            .when(excluded, |d| d.child(crate::ui::status_pill("Excluded", crate::ui::StatusTone::Warn)))
+            .when(excluded, |d| d.child(crate::ui::status_pill("Excluded", crate::ui::StatusTone::Warn).flex_none()))
             .child(div().w(u(76.)).flex_none().text_right().font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(theme::faint())).child(when))
             .child(if read {
-                div().w(u(52.)).flex_none().into_any_element()
+                div().w(u(52.)).h(u(26.)).flex_none().into_any_element()
             } else {
                 crate::ui::action_button_compact(SharedString::from(format!("gsub-mk-{gi}-{ci}")), "Read", crate::ui::ButtonTone::Secondary)
                     .w(u(52.))
@@ -1574,39 +1577,30 @@ impl Library {
                     }))
                     .into_any_element()
             })
-            .child(if saved {
-                div()
-                    .w(u(58.))
-                    .flex_none()
-                    .flex()
-                    .justify_center()
-                    .child(crate::ui::status_pill("Saved", crate::ui::StatusTone::Ok).w_full().h(u(26.)).justify_center())
-                    .into_any_element()
-            } else if ch_installed {
-                crate::ui::action_button_compact(SharedString::from(format!("gsub-dl-{gi}-{ci}")), "DL", crate::ui::ButtonTone::Secondary)
-                    .w(u(58.))
-                    .h(u(26.))
-                    .flex_none()
-                    .justify_center()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        let s = &this.series[si];
-                        let ch = s.chapters[ci].clone();
-                        let source = {
-                            let reg = this.registry.read(cx);
-                            let base = reg.source_or_saved(&s.source, &s.source_name);
-                            reg.source_for_chapter(&base, &ch)
-                        };
-                        if !source.installed {
-                            return;
-                        }
-                        let job = crate::downloads::Job { source, title: s.title().to_string(), manga: s.manga.clone(), chapter: ch };
-                        crate::downloads::get(cx).update(cx, |d, cx| d.enqueue(vec![job], cx));
-                    }))
-                    .into_any_element()
-            } else {
-                div().w(u(58.)).flex_none().into_any_element()
-            })
+            .child(dl_or_saved_slot(
+                SharedString::from(format!("gsub-dl-{gi}-{ci}")),
+                SharedString::from(format!("gsub-retry-{gi}-{ci}")),
+                saved,
+                dl_state,
+                ch_installed,
+                "DL",
+                Some((ch_src_info.id.clone(), ch["url"].as_str().unwrap_or_default().to_string())),
+                cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    let s = &this.series[si];
+                    let ch = s.chapters[ci].clone();
+                    let source = {
+                        let reg = this.registry.read(cx);
+                        let base = reg.source_or_saved(&s.source, &s.source_name);
+                        reg.source_for_chapter(&base, &ch)
+                    };
+                    if !source.installed {
+                        return;
+                    }
+                    let job = crate::downloads::Job { source, title: s.title().to_string(), manga: s.manga.clone(), chapter: ch };
+                    crate::downloads::get(cx).update(cx, |d, cx| d.enqueue(vec![job], cx));
+                }),
+            ))
             .on_click(cx.listener(move |this, _, _, cx| this.resume(si, Some(ci), cx)));
         div().w_full().px(u(PAD)).child(row).into_any_element()
     }
@@ -1616,9 +1610,11 @@ impl Library {
         let chapters = self.filtered_drop_chapters.get(&i).unwrap_or(&self.drops[i].chapters).clone();
         let image = self.cover_of(si, cx);
         let cover_rgb = self.cover_key_of(si, cx).as_deref().and_then(crate::covers::dominant_rgb);
-        let (rel_ts, date_fmt, glow_off, glow_accent) = {
+        let (rel_ts, date_fmt, scan_mode, glow_rest, glow_hover) = {
             let p = self.store.read(cx).prefs();
-            (p.use_relative_timestamps(), p.date_format.clone(), p.card_glow_off, p.card_glow_source == "accent")
+            let rest = crate::ui::card_glow_bg(cover_rgb, false, false, p);
+            let hov = rest.is_none().then(|| crate::ui::card_glow_bg(cover_rgb, false, true, p)).flatten();
+            (p.use_relative_timestamps(), p.date_format.clone(), p.scanlator_display.clone(), rest, hov)
         };
         let s = &self.series[si];
         let read = &self.read_flags[&si];
@@ -1628,9 +1624,8 @@ impl Library {
         let latest_ch = disp_ci.map(|ci| s.chapters[ci]["name"].as_str().unwrap_or("Chapter").to_string()).unwrap_or_default();
         let scan_lbl = disp_ci
             .and_then(|ci| s.chapters[ci]["scanlator"].as_str())
-            .map(str::trim)
-            .filter(|v| !v.is_empty() && !v.eq_ignore_ascii_case("unknown"))
-            .unwrap_or("");
+            .map(|raw| format_scanlator(raw, &scan_mode))
+            .unwrap_or_default();
         let latest_display = if scan_lbl.is_empty() { latest_ch } else { format!("{latest_ch} • {scan_lbl}") };
         let extra = chapters.len().saturating_sub(1);
         let dl_chapters: Vec<usize> = chapters.iter().copied().filter(|&ci| !self.on_disk(s, ci)).collect();
@@ -1663,24 +1658,29 @@ impl Library {
                 })
         };
         let r_pd = crate::design::resolved();
-        let tint_rgb = if glow_off {
-            theme::surface()
-        } else if glow_accent {
-            theme::accent()
-        } else {
-            cover_rgb.unwrap_or_else(theme::accent)
-        };
-        let top_alpha: u8 = if glow_off {
-            0x00
-        } else if theme::is_light() {
-            0x28
-        } else {
-            0x42
-        };
-        let end_alpha: u8 = if glow_off { 0x00 } else { 0x10 };
+        let dim_pd = self.cards.dim_done && fresh.is_empty();
+        let pd_grp: SharedString = SharedString::from(format!("pdrop-card-{i}"));
+        let pd_glow = glow_rest.map(|bg| div().absolute().inset_0().bg(bg)).or_else(|| {
+            glow_hover.map(|bg| {
+                div()
+                    .absolute()
+                    .inset_0()
+                    .opacity(0.)
+                    .group_hover(pd_grp.clone(), |st| st.opacity(1.))
+                    .bg(bg)
+            })
+        });
+        let dl_state_pd = (!all_saved && !dl_chapters.is_empty()).then(|| {
+            let dl_store = crate::downloads::get(cx).read(cx);
+            let reg = self.registry.read(cx);
+            let base = reg.source_or_saved(&s.source, &s.source_name);
+            group_dl_state(&dl_chapters, s, &base, reg, dl_store)
+        }).flatten();
+        let meta_tip = meta_txt.clone();
         crate::ui::apply_overlay_rim_stateful(
             div()
                 .id(("pdrop", i))
+                .group(pd_grp)
                 .h_full()
                 .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.menu(si, ev.position, cx)))
                 .flex()
@@ -1700,15 +1700,7 @@ impl Library {
                     .h(u(104.))
                     .p(u(12.))
                     .bg(rgb(theme::panel_bg()))
-                    .when(!glow_off, |d| {
-                        d.child(
-                            div().absolute().inset_0().bg(gpui::linear_gradient(
-                                125.,
-                                gpui::linear_color_stop(theme::with_alpha(tint_rgb, top_alpha), 0.),
-                                gpui::linear_color_stop(theme::with_alpha(tint_rgb, end_alpha), 0.72),
-                            )),
-                        )
-                    })
+                    .children(pd_glow)
                     .flex()
                     .items_center()
                     .gap(u(12.))
@@ -1718,7 +1710,7 @@ impl Library {
                             .flex_none()
                             .rounded(u(r_pd.radii.ctrl))
                             .overflow_hidden()
-                            .when(fresh.is_empty(), |d| d.opacity(0.55))
+                            .when(dim_pd, |d| d.opacity(0.55))
                             .child(cover(image, &title, 54., 80., 0)),
                     )
                     .child(
@@ -1755,10 +1747,12 @@ impl Library {
                             )
                             .child(
                                 div()
+                                    .id(("pdrop-meta", i))
                                     .truncate()
                                     .font_family(crate::fonts::mono())
                                     .text_size(u(11.))
                                     .text_color(rgb(theme::muted()))
+                                    .tooltip(move |_, cx| cx.new(|_| crate::Tip(meta_tip.clone().into())).into())
                                     .child(meta_txt),
                             ),
                     ),
@@ -1769,7 +1763,6 @@ impl Library {
                     .px(u(12.))
                     .border_t_1()
                     .border_color(rgb(theme::rule()))
-                    .when(fresh.is_empty(), |d| d.opacity(0.55))
                     .flex()
                     .items_center()
                     .gap(u(8.))
@@ -1785,7 +1778,7 @@ impl Library {
                                     .min_w_0()
                                     .truncate()
                                     .text_size(u(12.))
-                                    .text_color(rgb(theme::body()))
+                                    .text_color(rgb(if dim_pd { theme::faint() } else { theme::body() }))
                                     .child(latest_display),
                             )
                             .when(extra > 0, |d| {
@@ -1793,8 +1786,8 @@ impl Library {
                                     div()
                                         .id(("pdrop-more", i))
                                         .flex_none()
-                                        .h(u(18.))
-                                        .px(u(6.))
+                                        .h(u(20.))
+                                        .px(u(7.))
                                         .rounded(u(r_pd.radii.pill))
                                         .bg(rgb(theme::panel_bg()))
                                         .hover(|s| s.bg(rgb(theme::hover())).text_color(rgb(theme::text())))
@@ -1833,19 +1826,17 @@ impl Library {
                                         })),
                                 )
                             })
-                            .child(if all_saved {
-                                div()
-                                    .w(u(58.))
-                                    .flex()
-                                    .justify_center()
-                                    .child(crate::ui::status_pill("Saved", crate::ui::StatusTone::Ok).w_full().h(u(26.)).justify_center())
-                                    .into_any_element()
-                            } else if any_installable {
-                                crate::ui::action_button_compact(SharedString::from(format!("pdrop-dl-{i}")), if dl_chapters.len() > 1 { "DL all" } else { "DL" }, crate::ui::ButtonTone::Secondary)
-                                    .w(u(58.))
-                                    .h(u(26.))
-                                    .justify_center()
-                                    .on_click(cx.listener(move |this, _, _, cx| {
+                            .child({
+                                let retry_k = dl_state_pd.as_ref().and_then(|(k, _)| k.clone());
+                                dl_or_saved_slot(
+                                    SharedString::from(format!("pdrop-dl-{i}")),
+                                    SharedString::from(format!("pdrop-retry-{i}")),
+                                    all_saved,
+                                    dl_state_pd.and_then(|(_, st)| st),
+                                    any_installable,
+                                    if dl_chapters.len() > 1 { "DL all" } else { "DL" },
+                                    retry_k,
+                                    cx.listener(move |this, _, _, cx| {
                                         cx.stop_propagation();
                                         let s = &this.series[si];
                                         let reg = this.registry.read(cx);
@@ -1867,14 +1858,15 @@ impl Library {
                                         if !jobs.is_empty() {
                                             crate::downloads::get(cx).update(cx, |d, cx| d.enqueue(jobs, cx));
                                         }
-                                    }))
-                                    .into_any_element()
-                            } else {
-                                div().w(u(58.)).into_any_element()
+                                    }),
+                                )
                             }),
                     ),
             )
-            .when_some(open, |d, ci| d.on_click(cx.listener(move |this, _, _, cx| this.resume(si, Some(ci), cx))))
+            .on_click(cx.listener(move |this, _, _, cx| match open {
+                Some(ci) => this.resume(si, Some(ci), cx),
+                None => this.open(si, cx),
+            }))
             .into_any_element()
     }
 
@@ -1883,11 +1875,11 @@ impl Library {
         let chapters = self.filtered_drop_chapters.get(&i).unwrap_or(&self.drops[i].chapters).clone();
         let image = self.cover_of(si, cx);
         let cover_rgb = self.cover_key_of(si, cx).as_deref().and_then(crate::covers::dominant_rgb);
-        let (rel_ts, date_fmt, glow_rest, glow_hover) = {
+        let (rel_ts, date_fmt, scan_mode, glow_rest, glow_hover) = {
             let p = self.store.read(cx).prefs();
             let rest = crate::ui::card_glow_bg(cover_rgb, false, false, p);
             let hov = rest.is_none().then(|| crate::ui::card_glow_bg(cover_rgb, false, true, p)).flatten();
-            (p.use_relative_timestamps(), p.date_format.clone(), rest, hov)
+            (p.use_relative_timestamps(), p.date_format.clone(), p.scanlator_display.clone(), rest, hov)
         };
         let s = &self.series[si];
         let read = &self.read_flags[&si];
@@ -1898,11 +1890,7 @@ impl Library {
             .map(|ci| {
                 let ch = &s.chapters[ci];
                 let ch_name = ch["name"].as_str().unwrap_or("Chapter");
-                let scan = ch["scanlator"]
-                    .as_str()
-                    .map(str::trim)
-                    .filter(|v| !v.is_empty() && !v.eq_ignore_ascii_case("unknown"))
-                    .unwrap_or("");
+                let scan = format_scanlator(ch["scanlator"].as_str().unwrap_or(""), &scan_mode);
                 if scan.is_empty() {
                     ch_name.to_string()
                 } else {
@@ -1955,6 +1943,14 @@ impl Library {
                     .bg(bg)
             })
         });
+        let dim_dr = self.cards.dim_done && fresh.is_empty();
+        let meta_tip = meta_txt.clone();
+        let dl_state_dr = (!all_saved && !dl_chapters.is_empty()).then(|| {
+            let dl_store = crate::downloads::get(cx).read(cx);
+            let reg = self.registry.read(cx);
+            let base = reg.source_or_saved(&s.source, &s.source_name);
+            group_dl_state(&dl_chapters, s, &base, reg, dl_store)
+        }).flatten();
         let card = crate::ui::apply_surface_rim(
             div()
                 .id(("drop", i))
@@ -1972,9 +1968,16 @@ impl Library {
             &r_dr,
             r_dr.radii.card,
         )
-            .when(fresh.is_empty(), |d| d.opacity(0.55))
             .children(glow_layer)
-            .child(div().relative().flex_none().rounded(u(r_dr.radii.ctrl)).overflow_hidden().child(cover(image, &dt, 64., 94., 0)))
+            .child(
+                div()
+                    .relative()
+                    .flex_none()
+                    .rounded(u(r_dr.radii.ctrl))
+                    .overflow_hidden()
+                    .when(dim_dr, |d| d.opacity(0.55))
+                    .child(cover(image, &dt, 64., 94., 0)),
+            )
             .child(
                 div()
                     .relative()
@@ -2016,12 +2019,14 @@ impl Library {
                             .min_w_0()
                             .child(
                                 div()
+                                    .id(("drop-meta", i))
                                     .flex_1()
                                     .min_w_0()
                                     .truncate()
                                     .font_family(crate::fonts::mono())
                                     .text_size(u(10.5))
                                     .text_color(rgb(theme::faint()))
+                                    .tooltip(move |_, cx| cx.new(|_| crate::Tip(meta_tip.clone().into())).into())
                                     .child(meta_txt),
                             )
                             .when(any_excluded, |d| d.child(crate::ui::status_pill("Excluded", crate::ui::StatusTone::Warn).flex_none())),
@@ -2076,7 +2081,7 @@ impl Library {
                                         d.child(
                                             crate::ui::action_button_compact(format!("drop-mark-{i}"), "Read", crate::ui::ButtonTone::Secondary)
                                                 .w(u(52.))
-                                                .h(u(24.))
+                                                .h(u(26.))
                                                 .justify_center()
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     cx.stop_propagation();
@@ -2087,19 +2092,17 @@ impl Library {
                                                 })),
                                         )
                                     })
-                                    .child(if all_saved {
-                                        div()
-                                            .w(u(58.))
-                                            .flex()
-                                            .justify_center()
-                                            .child(crate::ui::status_pill("Saved", crate::ui::StatusTone::Ok).w_full().h(u(24.)).justify_center())
-                                            .into_any_element()
-                                    } else if any_installable {
-                                        crate::ui::action_button_compact(format!("drop-dl-{i}"), if dl_chapters.len() > 1 { "DL all" } else { "DL" }, crate::ui::ButtonTone::Secondary)
-                                            .w(u(58.))
-                                            .h(u(24.))
-                                            .justify_center()
-                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                    .child({
+                                        let retry_k = dl_state_dr.as_ref().and_then(|(k, _)| k.clone());
+                                        dl_or_saved_slot(
+                                            SharedString::from(format!("drop-dl-{i}")),
+                                            SharedString::from(format!("drop-retry-{i}")),
+                                            all_saved,
+                                            dl_state_dr.and_then(|(_, st)| st),
+                                            any_installable,
+                                            if dl_chapters.len() > 1 { "DL all" } else { "DL" },
+                                            retry_k,
+                                            cx.listener(move |this, _, _, cx| {
                                                 cx.stop_propagation();
                                                 let s = &this.series[si];
                                                 let reg = this.registry.read(cx);
@@ -2122,15 +2125,16 @@ impl Library {
                                                 if !jobs.is_empty() {
                                                     crate::downloads::get(cx).update(cx, |d, cx| d.enqueue(jobs, cx));
                                                 }
-                                            }))
-                                            .into_any_element()
-                                    } else {
-                                        div().w(u(58.)).into_any_element()
+                                            }),
+                                        )
                                     }),
                             ),
                     ),
             )
-            .when_some(open, |d, ci| d.on_click(cx.listener(move |this, _, _, cx| this.resume(si, Some(ci), cx))));
+            .on_click(cx.listener(move |this, _, _, cx| match open {
+                Some(ci) => this.resume(si, Some(ci), cx),
+                None => this.open(si, cx),
+            }));
         card.h_full().into_any_element()
     }
 }
@@ -2224,5 +2228,133 @@ fn card_cover(cover: AnyElement, read: Option<f32>, caught_up: bool, rad: f32, s
                 )
             })
         })
+}
+
+pub(crate) fn format_scanlator(raw: &str, mode: &str) -> String {
+    let s = raw.trim();
+    if s.is_empty() || s.eq_ignore_ascii_case("unknown") || mode == "compact" {
+        return String::new();
+    }
+    if mode == "title"
+        && let Some(rest) = s.strip_prefix('[')
+        && let Some((_, after)) = rest.split_once(']')
+    {
+        let trimmed = after.trim();
+        return if trimmed.is_empty() { s.to_string() } else { trimmed.to_string() };
+    }
+    s.to_string()
+}
+
+type GroupDlState = Option<(Option<(String, String)>, Option<crate::downloads::State>)>;
+
+fn group_dl_state(
+    dl_chapters: &[usize],
+    s: &Series,
+    base: &Source,
+    reg: &crate::registry::Registry,
+    dl_store: &crate::downloads::Downloads,
+) -> GroupDlState {
+    let mut queued = false;
+    let mut failed: Option<(String, String)> = None;
+    for &ci in dl_chapters {
+        let ch = &s.chapters[ci];
+        let src = reg.source_for_chapter(base, ch);
+        let url = ch["url"].as_str().unwrap_or_default();
+        if let Some(st) = dl_store.state(&src.id, url) {
+            match st {
+                crate::downloads::State::Running(d, n) => {
+                    return Some((None, Some(crate::downloads::State::Running(*d, *n))));
+                }
+                crate::downloads::State::Queued => queued = true,
+                crate::downloads::State::Failed(_) if failed.is_none() => {
+                    failed = Some((src.id.clone(), url.to_string()));
+                }
+                _ => {}
+            }
+        }
+    }
+    if queued {
+        Some((None, Some(crate::downloads::State::Queued)))
+    } else {
+        failed.map(|k| (Some(k), Some(crate::downloads::State::Failed(String::new()))))
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn dl_or_saved_slot(
+    dl_id: SharedString,
+    retry_id: SharedString,
+    saved: bool,
+    dl_state: Option<crate::downloads::State>,
+    can_dl: bool,
+    dl_label: &'static str,
+    retry_key: Option<(String, String)>,
+    on_dl: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    if saved {
+        div()
+            .w(u(58.))
+            .flex_none()
+            .flex()
+            .justify_center()
+            .child(crate::ui::status_pill("Saved", crate::ui::StatusTone::Ok).w_full().h(u(26.)).justify_center())
+            .into_any_element()
+    } else if let Some(crate::downloads::State::Running(d, n)) = dl_state {
+        let pct = ((d as f32 / n.max(1) as f32) * 100.).round() as usize;
+        div()
+            .w(u(58.))
+            .flex_none()
+            .flex()
+            .justify_center()
+            .child(crate::ui::status_pill(format!("{pct}%"), crate::ui::StatusTone::Accent).w_full().h(u(26.)).justify_center())
+            .into_any_element()
+    } else if matches!(dl_state, Some(crate::downloads::State::Queued)) {
+        div()
+            .w(u(58.))
+            .flex_none()
+            .flex()
+            .justify_center()
+            .child(crate::ui::status_pill("Queued", crate::ui::StatusTone::Neutral).w_full().h(u(26.)).justify_center())
+            .into_any_element()
+    } else if matches!(dl_state, Some(crate::downloads::State::Failed(_)))
+        && let Some((retry_sid, retry_url)) = retry_key
+    {
+        crate::ui::action_button_compact(retry_id, "Retry", crate::ui::ButtonTone::Danger)
+            .w(u(58.))
+            .h(u(26.))
+            .flex_none()
+            .justify_center()
+            .on_click(move |_, _, cx| {
+                cx.stop_propagation();
+                crate::downloads::get(cx).update(cx, |d, cx| d.retry_key(&retry_sid, &retry_url, cx));
+            })
+            .into_any_element()
+    } else if can_dl {
+        crate::ui::action_button_compact(dl_id, dl_label, crate::ui::ButtonTone::Secondary)
+            .w(u(58.))
+            .h(u(26.))
+            .flex_none()
+            .justify_center()
+            .on_click(on_dl)
+            .into_any_element()
+    } else {
+        div().w(u(58.)).h(u(26.)).flex_none().into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_scanlator;
+
+    #[test]
+    fn format_scanlator_respects_mode_and_hides_unknown() {
+        assert_eq!(format_scanlator("", "full"), "");
+        assert_eq!(format_scanlator("unknown", "full"), "");
+        assert_eq!(format_scanlator("UNKNOWN", "title"), "");
+        assert_eq!(format_scanlator("[EN] Asura Scans", "full"), "[EN] Asura Scans");
+        assert_eq!(format_scanlator("[EN] Asura Scans", "title"), "Asura Scans");
+        assert_eq!(format_scanlator("[EN]", "title"), "[EN]");
+        assert_eq!(format_scanlator("[EN] Asura Scans", "compact"), "");
+    }
 }
 

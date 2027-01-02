@@ -212,6 +212,7 @@ impl Library {
                     }))
             });
         let show_groups_arrow = self.groups_scroll.max_offset().x > px(4.);
+        let show_groups_prev = show_groups_arrow && self.groups_scroll.offset().x < px(-4.);
         Some(
             div()
                 .relative()
@@ -227,9 +228,45 @@ impl Library {
                         .overflow_x_scroll()
                         .restrict_scroll_to_axis()
                         .track_scroll(&self.groups_scroll)
+                        .when(show_groups_prev, |d| d.pl(u(40.)))
                         .when(show_groups_arrow, |d| d.pr(u(44.)))
                         .children(buttons),
                 )
+                .when(show_groups_prev, |d| {
+                    d.child(
+                        div()
+                            .id("groups-prev")
+                            .absolute()
+                            .top_0()
+                            .bottom_0()
+                            .left_0()
+                            .w(u(40.))
+                            .pl(u(6.))
+                            .flex()
+                            .items_center()
+                            .justify_start()
+                            .bg(gpui::linear_gradient(
+                                270.,
+                                gpui::linear_color_stop(theme::with_alpha(theme::bg(), 0x00), 0.),
+                                gpui::linear_color_stop(rgb(theme::bg()), 0.48),
+                            ))
+                            .cursor_pointer()
+                            .child(
+                                gpui::svg()
+                                    .path("icons/chevron.svg")
+                                    .size(u(12.))
+                                    .text_color(rgb(theme::body()))
+                                    .with_transformation(gpui::Transformation::rotate(gpui::radians(std::f32::consts::FRAC_PI_2))),
+                            )
+                            .tooltip(|_, cx| cx.new(|_| crate::Tip("Scroll sources left".into())).into())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let cur = f32::from(this.groups_scroll.offset().x);
+                                let next = (cur + 220.).min(0.);
+                                this.groups_scroll.set_offset(point(px(next), px(0.)));
+                                cx.notify();
+                            })),
+                    )
+                })
                 .when(show_groups_arrow, |d| {
                     d.child(
                         div()

@@ -166,6 +166,7 @@ fn filter_chip_gap(r: &crate::design::ResolvedDesign) -> f32 {
 fn v1_pill_chip(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, on: bool, solid: bool, check_icon: bool) -> gpui::Stateful<gpui::Div> {
     let r = crate::design::resolved();
     let text = label.into();
+    let tip = text.clone();
     let base = div()
         .id(id)
         .flex_none()
@@ -179,10 +180,7 @@ fn v1_pill_chip(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, 
         .font_family(crate::fonts::sans())
         .text_size(u(12.5))
         .cursor_pointer()
-        .when(text.chars().count() > 26, |d| {
-            let tip = text.clone();
-            d.tooltip(move |_, cx| cx.new(|_| crate::Tip(tip.clone())).into())
-        });
+        .tooltip(move |_, cx| cx.new(|_| crate::Tip(tip.clone())).into());
     let base = if on && solid {
         let fill = theme::accent();
         base.bg(rgb(fill))
@@ -290,7 +288,7 @@ fn switcher_row<V: Filtered>(
                 .text_size(u(12.))
                 .cursor_pointer()
                 .when(active && val == 0, |d| {
-                    d.bg(rgb(theme::panel_bg()))
+                    d.bg(rgb(theme::surface()))
                         .when(r.edge_style != crate::design::EdgeStyle::SolidFill, |d| {
                             d.border_1().border_color(crate::ui::control_border_color(&r))
                         })
@@ -500,6 +498,7 @@ fn control<V: Filtered>(p: Path, f: &Value, inputs: &HashMap<Path, Entity<TextIn
                 })
                 .collect();
             let no_hits = chips && !needle.is_empty() && items.is_empty();
+            let has_search = group_search.is_some();
             div()
                 .flex()
                 .flex_col()
@@ -508,12 +507,19 @@ fn control<V: Filtered>(p: Path, f: &Value, inputs: &HashMap<Path, Entity<TextIn
                 .children(group_search)
                 .child(if chips {
                     if no_hits {
-                        div().text_size(u(12.)).text_color(rgb(theme::muted())).child("No matching options.")
+                        div().text_size(u(12.)).text_color(rgb(theme::muted())).child("No matching options.").into_any_element()
                     } else {
-                        div().flex().flex_wrap().gap(u(filter_chip_gap(&r))).children(items)
+                        div()
+                            .id(("flt-grp-chips", p.0))
+                            .flex()
+                            .flex_wrap()
+                            .gap(u(filter_chip_gap(&r)))
+                            .when(has_search, |d| d.max_h(u(260.)).overflow_y_scroll())
+                            .children(items)
+                            .into_any_element()
                     }
                 } else {
-                    div().flex().flex_col().gap(u(12.)).children(items)
+                    div().flex().flex_col().gap(u(12.)).children(items).into_any_element()
                 })
                 .into_any_element()
         }
@@ -694,17 +700,11 @@ pub fn drawer_ex<V: Filtered>(
                 .flex()
                 .flex_col()
                 .gap(u(4.))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(u(8.))
-                        .child(div().flex_1().min_w_0().truncate().text_size(u(17.)).font_weight(FontWeight::SEMIBOLD).child(title))
-                        .child(
-                            crate::ui::action_button_compact("filters-close", "Close", crate::ui::ButtonTone::Secondary)
-                                .on_click(cx.listener(|this, _, _, cx| this.close_filters(cx))),
-                        ),
-                )
+                .child(crate::ui::modal_header(
+                    title,
+                    "filters-close",
+                    cx.listener(|this, _, _, cx| this.close_filters(cx)),
+                ))
                 .when(!note.is_empty() && has_filters, |d| d.child(div().text_size(u(12.5)).text_color(rgb(theme::muted())).child(note.clone()))),
         )
         .when_some(top_extra, |d, el| d.child(div().px(u(24.)).pb(u(12.)).child(el)))
@@ -723,7 +723,8 @@ pub fn drawer_ex<V: Filtered>(
                         .min_h_0()
                         .overflow_y_scroll()
                         .track_scroll(scroll)
-                        .px(u(24.))
+                        .pl(u(24.))
+                        .pr(u(14. + crate::ui::dynamic_scroll_gutter(f32::from(scroll.max_offset().y))))
                         .pb(u(24.))
                         .child(if let Some(eb) = error_box {
                             eb.into_any_element()

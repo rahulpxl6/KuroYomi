@@ -42,7 +42,7 @@ impl MangaView {
         self.ov_cover.update(cx, |i, cx| i.set_text(ov.cover_path, cx));
         self.ov_status = ov.status.or_else(|| local_info.as_ref().and_then(|x| x.status));
         self.ov_notes.update(cx, |i, cx| i.set_text(ov.notes, cx));
-        self.ov_note.clear();
+        self.ov_note = None;
         self.ov_pending_cover = None;
         if let Some(parsed) = local_info {
             self.ov_year.update(cx, |i, cx| i.set_text(parsed.year.map_or_else(String::new, |v| v.to_string()), cx));
@@ -59,12 +59,13 @@ impl MangaView {
         cx.notify();
     }
 
-    pub(super) fn arm_confirm(&mut self, action: &'static str, cx: &mut Context<Self>) {
+    pub(super) fn arm_confirm(&mut self, action: String, cx: &mut Context<Self>) {
+        let key = action.clone();
         self.confirm_action = Some(action);
         self.confirm_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(crate::ui::CONFIRM_FOR).await;
             let _ = this.update(cx, |this, cx| {
-                if this.confirm_action == Some(action) {
+                if this.confirm_action.as_deref() == Some(key.as_str()) {
                     this.confirm_action = None;
                     this.confirm_task = None;
                     cx.notify();
@@ -114,14 +115,14 @@ impl MangaView {
                         if is_local_dir {
                             // Stage validated bytes until Save so Cancel leaves existing cover.* untouched.
                             this.ov_pending_cover = Some((bytes, ext, path));
-                            this.ov_note = format!("Validated {ext} cover. Click Save to replace cover.{ext}.");
+                            this.ov_note = Some((format!("Validated {ext} cover. Click Save to replace cover.{ext}."), false));
                         } else {
                             this.ov_pending_cover = None;
-                            this.ov_note = format!("Validated {ext} image. Click Save to apply.");
+                            this.ov_note = Some((format!("Validated {ext} image. Click Save to apply."), false));
                         }
                     }
                     Err(e) => {
-                        this.ov_note = format!("Invalid cover image: {e}");
+                        this.ov_note = Some((format!("Invalid cover image: {e}"), true));
                     }
                 }
                 cx.notify();
@@ -130,8 +131,8 @@ impl MangaView {
         .detach();
     }
 
-    pub(super) fn save_local_comic_info(&mut self, cx: &mut Context<Self>) {
-        let Some(dir) = self.folder.as_ref().map(|f| f.dir.clone()) else { return };
+    pub(super) fn save_local_comic_info(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
+        let Some(dir) = self.folder.as_ref().map(|f| f.dir.clone()) else { return Ok(()) };
         let opt_txt = |s: &Entity<TextInput>, cx: &gpui::App| {
             let t = s.read(cx).text.trim().to_string();
             (!t.is_empty()).then_some(t)
@@ -152,13 +153,15 @@ impl MangaView {
         ) {
             (Ok(y), Ok(m), Ok(d)) => (y, m, d),
             (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => {
-                self.ov_note = e;
-                return cx.notify();
+                self.ov_note = Some((e.clone(), true));
+                cx.notify();
+                return Err(e);
             }
         };
         if let Err(e) = crate::local::validate_date(year, month, day) {
-            self.ov_note = e;
-            return cx.notify();
+            self.ov_note = Some((e.clone(), true));
+            cx.notify();
+            return Err(e);
         }
         let info = crate::local::ComicInfo {
             title: opt_txt(&self.ov_title, cx).or_else(|| Some(self.title())),
@@ -175,14 +178,27 @@ impl MangaView {
             month,
             day,
         };
-        self.ov_note = match crate::local::write_comic_info(&dir, &info) {
-            Ok(p) => format!("Saved {}", p.file_name().unwrap_or_default().to_string_lossy()),
-            Err(e) => format!("Couldn't save ComicInfo.xml: {e}"),
-        };
-        cx.notify();
+        match crate::local::write_comic_info(&dir, &info) {
+            Ok(p) => {
+                self.ov_note = Some((format!("Saved {}", p.file_name().unwrap_or_default().to_string_lossy()), false));
+                cx.notify();
+                Ok(())
+            }
+            Err(e) => {
+                let msg = format!("Couldn't save ComicInfo.xml: {e}");
+                self.ov_note = Some((msg.clone(), true));
+                cx.notify();
+                Err(msg)
+            }
+        }
     }
 
     pub(super) fn save_override(&mut self, cx: &mut Context<Self>) {
+        if self.folder.is_some()
+            && self.save_local_comic_info(cx).is_err()
+        {
+            return;
+        }
         let mut ov = self.store.read(cx).override_for(&self.source.id, self.url()).cloned().unwrap_or_default();
         if let (Some(dir), Some((bytes, ext, src_path))) =
             (self.folder.as_ref().map(|f| f.dir.clone()), self.ov_pending_cover.take())
@@ -197,7 +213,7 @@ impl MangaView {
                 }
                 Err(e) => {
                     self.ov_pending_cover = Some((bytes, ext, src_path));
-                    self.ov_note = format!("Couldn't save local cover: {e}");
+                    self.ov_note = Some((format!("Couldn't save local cover: {e}"), true));
                     return cx.notify();
                 }
             }
@@ -216,6 +232,7 @@ impl MangaView {
         self.desc_open = false;
         self.desc_full.set(0.);
         self.edit_open = false;
+        self.ov_note = None;
         self.ov_pending_cover = None;
         self.confirm_action = None;
         self.confirm_task = None;

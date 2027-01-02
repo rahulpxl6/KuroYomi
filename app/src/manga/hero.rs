@@ -291,10 +291,12 @@ impl MangaView {
                     this.hero_more_open = false;
                     this.open_edit_override(cx);
                 })))
-                .child(menu_item("share-link".into(), "icons/copy.svg", if self.copied_share { "Copied link".into() } else { "Share link".into() }, false).on_click(cx.listener(|this, _, _, cx| {
-                    this.hero_more_open = false;
-                    this.share_link(cx);
-                })))
+                .when(!self.local && self.source.id != crate::local::SOURCE_ID, |p| {
+                    p.child(menu_item("share-link".into(), "icons/copy.svg", if self.copied_share { "Copied link".into() } else { "Share link".into() }, false).on_click(cx.listener(|this, _, _, cx| {
+                        this.hero_more_open = false;
+                        this.share_link(cx);
+                    })))
+                })
                 .child(menu_item("recs-btn".into(), "icons/sparkle.svg", if self.recs_open { "Hide similar series".into() } else { "Similar series".into() }, false).on_click(cx.listener(|this, _, _, cx| {
                     this.hero_more_open = false;
                     this.toggle_recs(cx);
@@ -353,13 +355,9 @@ impl MangaView {
                 for (mi, m) in merged_sources.iter().enumerate() {
                     let (ps, pu) = (self.source.id.clone(), self.url().to_string());
                     let (ss, su) = (m.source.clone(), m.url.clone());
-                    let confirm_key: &'static str = match mi {
-                        0 => "unmerge-0",
-                        1 => "unmerge-1",
-                        2 => "unmerge-2",
-                        _ => "unmerge-n",
-                    };
-                    let armed = self.confirm_action == Some(confirm_key);
+                    let confirm_key = format!("unmerge:{ss}:{su}");
+                    let armed = self.confirm_action.as_deref() == Some(confirm_key.as_str());
+                    let ck_click = confirm_key.clone();
                     panel = panel.child(
                         menu_item(
                             SharedString::from(format!("unmerge-{mi}")),
@@ -368,8 +366,8 @@ impl MangaView {
                             armed,
                         )
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            if this.confirm_action != Some(confirm_key) {
-                                this.arm_confirm(confirm_key, cx);
+                            if this.confirm_action.as_deref() != Some(ck_click.as_str()) {
+                                this.arm_confirm(ck_click.clone(), cx);
                                 return;
                             }
                             this.confirm_action = None;
@@ -538,7 +536,7 @@ impl MangaView {
                                     .line_height(relative(1.))
                                     .line_clamp(4)
                                     .text_ellipsis()
-                                    .child(title.to_uppercase()),
+                                    .child(title),
                             )
                             .when(people_author.is_some() || people_artist.is_some(), |d| {
                                 d.child(
@@ -1038,10 +1036,10 @@ impl MangaView {
                 }
                 let fold = DESC_FOLD_H.min(if full > 0. { full } else { DESC_FOLD_H });
                 let fade = || {
-                    div().absolute().bottom_0().left_0().right_0().h(u(48.)).bg(gpui::linear_gradient(
+                    div().absolute().bottom_0().left_0().right_0().h(u(28.)).bg(gpui::linear_gradient(
                         180.,
                         gpui::linear_color_stop(theme::with_alpha(theme::panel_bg(), 0), 0.),
-                        gpui::linear_color_stop(rgb(theme::panel_bg()), 1.),
+                        gpui::linear_color_stop(theme::with_alpha(theme::panel_bg(), 0xCC), 1.),
                     ))
                 };
                 let ease = || Animation::new(std::time::Duration::from_millis(260)).with_easing(gpui::ease_out_quint());

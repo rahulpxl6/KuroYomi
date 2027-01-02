@@ -8,7 +8,8 @@ mod hero;
 mod modals;
 mod types;
 pub use types::MangaEvent;
-use chapters::{dl_has, parse_chapter_ranges, scan_downloaded_chapters, short_chapter_label};
+pub(crate) use chapters::short_chapter_label;
+use chapters::{dl_has, parse_chapter_ranges, scan_downloaded_chapters};
 use crate::time::format_date;
 use types::*;
 use crate::u;
@@ -108,6 +109,7 @@ pub struct MangaView {
     cat_forget: Option<gpui::Task<()>>,
     /// The chapter whose actions menu is open (keyed by stable chapter state key), and where.
     row_menu: Option<(String, gpui::Point<gpui::Pixels>)>,
+    row_menu_scroll: Option<gpui::ListOffset>,
     row_menu_focus: FocusHandle,
     row_menu_idx: Option<usize>,
     row_menu_pending_focus: bool,
@@ -133,6 +135,8 @@ pub struct MangaView {
     /// The download choices beside the chapter sort, and when they last closed
     dl_menu: bool,
     dl_closed: Option<std::time::Instant>,
+    dl_scroll: ScrollHandle,
+    vp_h: f32,
     /// How far each tracker icon's colour has filled, for the ones that have been hovered
     link_fills: std::collections::HashMap<i64, Fill>,
     edit_open: bool,
@@ -148,7 +152,7 @@ pub struct MangaView {
     ov_month: Entity<TextInput>,
     ov_day: Entity<TextInput>,
     ov_pending_cover: Option<(Vec<u8>, &'static str, std::path::PathBuf)>,
-    ov_note: String,
+    ov_note: Option<(String, bool)>,
     merge_open: bool,
     merge_search: Entity<TextInput>,
     merge_scroll: ScrollHandle,
@@ -164,7 +168,7 @@ pub struct MangaView {
     recs_open: bool,
     recs_loading: bool,
     recs: Option<Result<Vec<crate::recs::Rec>, String>>,
-    confirm_action: Option<&'static str>,
+    confirm_action: Option<String>,
     confirm_task: Option<gpui::Task<()>>,
     pub(crate) expanded: bool,
     _subs: Vec<Subscription>,
@@ -367,8 +371,12 @@ impl MangaView {
                 .cloned()
                 .collect()
         };
-        let default_filter = &store.read(cx).prefs().chapter_filter;
-        let ch_filter = ChapterFilter::ALL.into_iter().find(|f| f.label() == default_filter).unwrap_or(ChapterFilter::All);
+        let default_filter = store.read(cx).prefs().chapter_filter.as_str();
+        let ch_filter = if default_filter.is_empty() || default_filter == "All" {
+            ChapterFilter::All
+        } else {
+            ChapterFilter::ALL.into_iter().find(|f| f.label() == default_filter).unwrap_or(ChapterFilter::All)
+        };
         let mut view = MangaView {
             folder,
             source,
@@ -421,6 +429,7 @@ impl MangaView {
             partial: vec![],
             bookmarks: Default::default(),
             row_menu: None,
+            row_menu_scroll: None,
             row_menu_focus: cx.focus_handle(),
             row_menu_idx: None,
             row_menu_pending_focus: false,
@@ -453,6 +462,8 @@ impl MangaView {
             had_active_downloads,
             dl_menu: false,
             dl_closed: None,
+            dl_scroll: ScrollHandle::new(),
+            vp_h: 720.,
             link_fills: Default::default(),
             edit_open: false,
             ov_title,
@@ -467,7 +478,7 @@ impl MangaView {
             ov_month,
             ov_day,
             ov_pending_cover: None,
-            ov_note: String::new(),
+            ov_note: None,
             merge_open: false,
             merge_search,
             merge_scroll: ScrollHandle::new(),
@@ -498,6 +509,20 @@ impl MangaView {
 
 impl Render for MangaView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.vp_h = f32::from(crate::titlebar::viewport(window).height) / crate::zoom().max(0.5);
+        if self.row_menu.is_some()
+            && let Some(saved_off) = self.row_menu_scroll
+            && self.list.logical_scroll_top() != saved_off
+        {
+            self.row_menu = None;
+            self.row_menu_scroll = None;
+            self.row_menu_idx = None;
+            self.row_menu_pending_focus = false;
+            if self.confirm_action.as_deref() == Some("row-dl-del") {
+                self.confirm_action = None;
+                self.confirm_task = None;
+            }
+        }
         let cur_row_card = crate::design::resolved().row_card_style;
         if self.zoom_seen != crate::zoom() || self.row_card_seen != cur_row_card {
             self.zoom_seen = crate::zoom();
@@ -605,6 +630,25 @@ impl Render for MangaView {
             self.built = Some(self.data_gen);
             self.colliding_urls = crate::store::colliding_chapter_urls(&self.source.id, &self.chapters)
                 .map(|set| set.into_iter().map(str::to_owned).collect());
+            if !self.selected_urls.is_empty() {
+                let colliding_refs: Option<std::collections::HashSet<&str>> = self
+                    .colliding_urls
+                    .as_ref()
+                    .map(|set| set.iter().map(String::as_str).collect());
+                let valid_keys: std::collections::HashSet<String> = self
+                    .rows
+                    .iter()
+                    .map(|&i| {
+                        crate::store::chapter_state_key_with(
+                            &self.source.id,
+                            &self.visible[i],
+                            colliding_refs.as_ref(),
+                        )
+                        .into_owned()
+                    })
+                    .collect();
+                self.selected_urls.retain(|k| valid_keys.contains(k));
+            }
         }
         let mut items = vec![Item::Hero, Item::Bar, Item::Header];
         if self.rows.is_empty() {
@@ -670,6 +714,7 @@ impl Render for MangaView {
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.edit_open = false;
                     this.ov_pending_cover = None;
+                    this.ov_note = None;
                     this.confirm_action = None;
                     this.confirm_task = None;
                     cx.notify();
@@ -683,8 +728,8 @@ impl Render for MangaView {
                         .flex_col()
                         .min_h_0()
                         .child(
-                            crate::ui::modal_shell("edit-ov-box", 420.)
-                                .max_h(u(640.))
+                            crate::ui::modal_shell("edit-ov-box", 520.)
+                                .max_h(u((self.vp_h - 48.).clamp(320., 760.)))
                                 .pr(u(18.))
                                 .track_scroll(&self.edit_ov_scroll)
                                 .on_click(|_, _, cx| cx.stop_propagation())
@@ -694,6 +739,7 @@ impl Render for MangaView {
                             cx.listener(|this, _, _, cx| {
                                 this.edit_open = false;
                                 this.ov_pending_cover = None;
+                                this.ov_note = None;
                                 this.confirm_action = None;
                                 this.confirm_task = None;
                                 cx.notify();
@@ -730,12 +776,7 @@ impl Render for MangaView {
                                 })))
                                 .child(crate::ui::action_button_compact("ov-cover-clear", "Clear", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
                                     this.ov_pending_cover = None;
-                                    if this.ov_note.starts_with("Validated ")
-                                        || this.ov_note.starts_with("Invalid cover")
-                                        || this.ov_note.starts_with("Couldn't save local cover")
-                                    {
-                                        this.ov_note.clear();
-                                    }
+                                    this.ov_note = None;
                                     this.ov_cover.update(cx, |i, cx| i.clear(cx));
                                     cx.notify();
                                 }))),
@@ -751,16 +792,12 @@ impl Render for MangaView {
                                         .child(div().flex_1().min_w_0().child(self.ov_month.clone()))
                                         .child(div().flex_1().min_w_0().child(self.ov_day.clone()))
                                         .child(crate::ui::action_button_compact("ov-comicinfo-save", "Save XML", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
-                                            this.save_local_comic_info(cx);
+                                            let _ = this.save_local_comic_info(cx);
                                         }))),
                                 )
                         })
-                        .when(!self.ov_note.is_empty(), |d| {
-                            let is_err = self.ov_note.starts_with("Invalid")
-                                || self.ov_note.starts_with("Couldn't")
-                                || self.ov_note.starts_with("Enter")
-                                || self.ov_note.starts_with("Error");
-                            d.child(div().text_size(u(11.5)).text_color(rgb(if is_err { theme::danger_text() } else { theme::accent_text() })).child(self.ov_note.clone()))
+                        .when_some(self.ov_note.clone(), |d, (msg, is_err)| {
+                            d.child(div().text_size(u(11.5)).text_color(rgb(if is_err { theme::danger_text() } else { theme::accent_text() })).child(msg))
                         })
                         .child(field_lbl("DESCRIPTION"))
                         .child(div().w_full().min_w_0().flex_none().child(self.ov_desc.clone()))
@@ -772,14 +809,15 @@ impl Render for MangaView {
                                 .flex()
                                 .justify_between()
                                 .gap(u(8.))
-                                .child(crate::ui::confirm_button_compact("ov-reset", "Reset", "Confirm reset?", self.confirm_action == Some("ov-reset")).on_click(cx.listener(|this, _, _, cx| {
-                                    if this.confirm_action != Some("ov-reset") {
-                                        this.arm_confirm("ov-reset", cx);
+                                .child(crate::ui::confirm_button_compact("ov-reset", "Reset", "Confirm reset?", self.confirm_action.as_deref() == Some("ov-reset")).on_click(cx.listener(|this, _, _, cx| {
+                                    if this.confirm_action.as_deref() != Some("ov-reset") {
+                                        this.arm_confirm("ov-reset".into(), cx);
                                         return;
                                     }
                                     this.confirm_action = None;
                                     this.confirm_task = None;
                                     this.ov_pending_cover = None;
+                                    this.ov_note = None;
                                     let (src, url) = (this.source.id.clone(), this.url().to_string());
                                     this.store.update(cx, |s, cx| s.set_override(&src, &url, crate::store::SeriesOverride::default(), cx));
                                     this.cover_rev = this.cover_rev.wrapping_add(1);
@@ -793,6 +831,7 @@ impl Render for MangaView {
                                         .child(crate::ui::action_button_compact("ov-cancel", "Cancel", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
                                             this.edit_open = false;
                                             this.ov_pending_cover = None;
+                                            this.ov_note = None;
                                             this.confirm_action = None;
                                             this.confirm_task = None;
                                             cx.notify();
@@ -964,7 +1003,20 @@ impl Render for MangaView {
                                     .text_color(rgb(theme::muted()))
                                     .child(format!("{hidden_n} more hidden — type to narrow the list.")),
                             )
-                        }),
+                        })
+                        .child(
+                            div()
+                                .flex_none()
+                                .pt(u(6.))
+                                .flex()
+                                .justify_end()
+                                .child(crate::ui::action_button_compact("merge-cancel", "Cancel", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
+                                    this.merge_open = false;
+                                    this.merge_confirm = None;
+                                    this.merge_confirm_task = None;
+                                    cx.notify();
+                                }))),
+                        ),
                 )
         });
         let top_strip = crate::ui::is_bulk_dock_top_strip(&crate::design::resolved());
@@ -980,7 +1032,7 @@ impl Render for MangaView {
                     .relative()
                     .flex_1()
                     .min_h_0()
-                    .pb(u(if self.select_mode && !top_strip { 76. } else { 24. }))
+                    .pb(u(if self.select_mode && !top_strip { if self.expanded { 78. } else { 122. } } else { 24. }))
                     .child(list(self.list.clone(), move |ix, _, cx| this.update(cx, |this, cx| this.item(ix, cx))).size_full())
                     .child(if self.store.read(cx).prefs().adaptive_accent {
                         crate::scrollbar::tinted("manga-chapters", self.list.clone(), self.accent_color(cx)).into_any_element()
@@ -1025,15 +1077,16 @@ mod tests {
         use super::DownloadSet::*;
         let available = |i| (i != 28 && i != 26).then_some((i == 29, i >= 27));
         for limit in [1, 5, 10, 25] {
-            let rows = Next(limit).select(30, available);
+            let rows = Next(limit).select(30, false, available);
             assert_eq!(rows.len(), limit);
             assert_eq!(rows[0], 27);
             assert!(!rows.contains(&26));
         }
-        assert_eq!(Bookmarked.select(30, available), [29, 27]);
-        assert_eq!(Unread.select(30, available).len(), 27);
-        assert_eq!(All.select(30, available).len(), 28);
-        assert_eq!(Next(25).select(2, available), [1, 0]);
+        assert_eq!(Bookmarked.select(30, false, available), [29, 27]);
+        assert_eq!(Unread.select(30, false, available).len(), 27);
+        assert_eq!(All.select(30, false, available).len(), 28);
+        assert_eq!(Next(25).select(2, false, available), [1, 0]);
+        assert_eq!(Next(2).select(30, true, available), [0, 1]);
     }
 
     #[test]

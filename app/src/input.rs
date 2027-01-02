@@ -26,6 +26,9 @@ pub struct InputCleared;
 /// Emitted on `Tab` when `TextInput::accept_tab` is enabled.
 pub struct TabComplete;
 
+/// Emitted on unmodified `Up` (`-1`) or `Down` (`1`) in a single-line `TextInput` for autocomplete popovers.
+pub struct ArrowKey(pub i32);
+
 const MAX_UNDO: usize = 128;
 const MAX_UNDO_BYTES: usize = 2 * 1024 * 1024;
 const MAX_PASTE_BYTES: usize = 256 * 1024;
@@ -616,6 +619,7 @@ pub struct TextInput {
 impl EventEmitter<InputEvent> for TextInput {}
 impl EventEmitter<InputCleared> for TextInput {}
 impl EventEmitter<TabComplete> for TextInput {}
+impl EventEmitter<ArrowKey> for TextInput {}
 
 impl TextInput {
     pub fn new(placeholder: impl Into<SharedString>, cx: &mut Context<Self>) -> Self {
@@ -1103,6 +1107,16 @@ impl TextInput {
             ("right", true, sh) => {
                 let next = next_word_boundary(&self.text, self.caret());
                 self.move_to(next, sh);
+            }
+            ("up", false, false) if !self.multiline => {
+                cx.emit(ArrowKey(-1));
+                cx.stop_propagation();
+                return;
+            }
+            ("down", false, false) if !self.multiline => {
+                cx.emit(ArrowKey(1));
+                cx.stop_propagation();
+                return;
             }
             ("up", false, sh) if self.multiline => {
                 clear_pref_x = false;

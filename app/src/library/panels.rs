@@ -409,8 +409,7 @@ impl Library {
         .detach();
     }
     pub(super) fn open_calendar(&mut self, cx: &mut Context<Self>) {
-        self.skipped_open = false;
-        self.update_menu_open = false;
+        self.close_updates_popovers();
         self.errors.open = false;
         self.panels.calendar = true;
         self.panels.month = month_start(crate::time::local_day(now_ms()));
@@ -552,6 +551,7 @@ impl Library {
                                 } else {
                                     (None, theme::body(), line.to_string())
                                 };
+                                let tip = text.clone();
                                 div()
                                     .id(("batch-res", i))
                                     .flex()
@@ -559,6 +559,7 @@ impl Library {
                                     .gap(u(6.))
                                     .text_size(u(12.))
                                     .text_color(rgb(tone_color))
+                                    .tooltip(move |_, cx| cx.new(|_| crate::Tip(tip.clone().into())).into())
                                     .when_some(icon_path, |d, path| {
                                         d.child(gpui::svg().path(path).flex_none().size(u(12.)).text_color(rgb(tone_color)))
                                     })
@@ -646,8 +647,33 @@ impl Library {
                                 cx.notify();
                             }))))
             }))))
-            .child(div().pt(u(8.)).text_size(u(12.)).text_color(rgb(theme::muted()))
-                .child("Next release estimates from recent upload intervals. Select a date to filter."));
+            .child(
+                div()
+                    .pt(u(8.))
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(u(8.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(u(12.))
+                            .text_color(rgb(theme::muted()))
+                            .child("Next release estimates from recent upload intervals. Select a date to filter."),
+                    )
+                    .when(self.panels.day.is_some(), |d| {
+                        d.child(
+                            crate::ui::action_button_compact("forecast-clear-day", "Clear day filter", crate::ui::ButtonTone::Secondary).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.panels.day = None;
+                                    cx.notify();
+                                }),
+                            ),
+                        )
+                    }),
+            );
         let rows = div()
             .relative()
             .flex_1()
