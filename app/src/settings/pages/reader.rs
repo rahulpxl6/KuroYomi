@@ -102,35 +102,82 @@ impl Settings {
                     .collect(),
             ),
         );
+        let pure_double = paged_mode && double && !layout_auto;
+        let center_margin_active = paged_mode && (double || layout_auto) && prefs.reader_center_margin > 0;
+        let tap_zones_off = if paged_mode {
+            prefs.reader_tap_zones == "none"
+        } else {
+            prefs.reader_vertical_tap_zones.is_empty()
+        };
+        let rotate_disabled = prefs.reader_split_wide || pure_double;
+        let show_force_hseek = !paged_mode
+            || crate::design::resolved().families.reader_empty == crate::design::Variant::D;
+
         let page_spacing = row(
             "Page spacing",
-            "Space between pages in double or vertical mode. Press G in the reader to cycle.",
+            if center_margin_active {
+                "Overridden by center margin while in spread mode. Set Center margin to Auto or press G in the reader."
+            } else {
+                "Space between pages in double or vertical mode. Press G in the reader to cycle."
+            },
             choice_group(
                 crate::reader::PAGE_GAPS
                     .into_iter()
                     .map(|(v, lbl)| {
                         let store = self.store.clone();
                         choice_item(("page-gap", v as usize), lbl, prefs.page_gap == v)
-                            .on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.page_gap = v)))
+                            .when(center_margin_active, |b| b.opacity(0.45))
+                            .on_click(move |_, _, cx| {
+                                store.update(cx, |s, cx| {
+                                    s.edit_prefs(cx, |p| {
+                                        p.page_gap = v;
+                                        if center_margin_active {
+                                            p.reader_center_margin = 0;
+                                        }
+                                    })
+                                })
+                            })
                             .into_any_element()
                     })
                     .collect(),
             ),
         );
-        let split_row = self.toggle_row(
-            "split-sw",
-            "Split wide spreads",
-            "Split landscape double-page scans into two halves, respecting RTL/LTR.",
-            prefs.reader_split_wide,
-            |p, v| p.reader_split_wide = v,
-        );
-        let rotate_row = self.toggle_row(
-            "rot-wide-sw",
-            "Rotate wide pages",
-            "Rotate landscape spreads 90° clockwise to fill narrow or portrait windows.",
-            prefs.reader_rotate_wide,
-            |p, v| p.reader_rotate_wide = v,
-        );
+        let split_row = if pure_double {
+            row(
+                "Split wide spreads",
+                "Disabled in fixed Double page layout. Switch to Single or Auto to split wide scans.",
+                div().child(ui::toggle_switch("split-sw", prefs.reader_split_wide, None).opacity(0.5)),
+            )
+            .opacity(0.6)
+        } else {
+            self.toggle_row(
+                "split-sw",
+                "Split wide spreads",
+                "Split landscape double-page scans into two halves, respecting RTL/LTR.",
+                prefs.reader_split_wide,
+                |p, v| p.reader_split_wide = v,
+            )
+        };
+        let rotate_row = if rotate_disabled {
+            row(
+                "Rotate wide pages",
+                if prefs.reader_split_wide {
+                    "Disabled while Split wide spreads is enabled."
+                } else {
+                    "Disabled in fixed Double page layout. Switch to Single or Auto to rotate wide scans."
+                },
+                div().child(ui::toggle_switch("rot-wide-sw", prefs.reader_rotate_wide, None).opacity(0.5)),
+            )
+            .opacity(0.6)
+        } else {
+            self.toggle_row(
+                "rot-wide-sw",
+                "Rotate wide pages",
+                "Rotate landscape spreads 90° clockwise to fill narrow or portrait windows.",
+                prefs.reader_rotate_wide,
+                |p, v| p.reader_rotate_wide = v,
+            )
+        };
         let crop_row = self.toggle_row(
             "crop-sw",
             "Crop white/black borders",
@@ -157,7 +204,11 @@ impl Settings {
         );
         let reader_scale = row(
             "Image scaling",
-            "How pages fit inside the window in paged mode.",
+            if pure_double {
+                "Double-page spreads always fit side-by-side. Applies to single pages and Auto mode."
+            } else {
+                "How pages fit inside the window in paged mode."
+            },
             choice_group(
                 crate::reader::READER_SCALES
                     .into_iter()
@@ -165,12 +216,14 @@ impl Settings {
                     .map(|(i, (val, lbl))| {
                         let store = self.store.clone();
                         choice_item(("reader-scale", i), lbl, prefs.reader_scale == val)
+                            .when(pure_double, |b| b.opacity(0.45))
                             .on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_scale = val.to_string())))
                             .into_any_element()
                     })
                     .collect(),
             ),
-        );
+        )
+        .when(pure_double, |d| d.opacity(0.65));
         let column_width = row(
             "Webtoon width",
             "Maximum page width in vertical scroll mode.",
@@ -335,9 +388,36 @@ impl Settings {
                     .collect(),
             ),
         );
-        let tap_inv_row = self.toggle_row("tinv-sw", "Invert tap zones", "Swap Prev and Next click directions in both modes.", prefs.reader_tap_invert, |p, v| p.reader_tap_invert = v);
-        let tap_sml_row = self.toggle_row("tsml-sw", "Smaller tap zones", "Shrink outer turn/scroll edges and enlarge the center Menu area.", prefs.reader_tap_smaller, |p, v| p.reader_tap_smaller = v);
-        let tap_overlay_row = self.toggle_row("tover-sw", "Show tap zones overlay", "Show subtle guides for active click zones in the reader.", prefs.reader_show_tap_zones, |p, v| p.reader_show_tap_zones = v);
+        let tap_inv_row = if tap_zones_off {
+            row(
+                "Invert tap zones",
+                "Turn on tap zones above to invert click directions.",
+                div().child(ui::toggle_switch("tinv-sw", prefs.reader_tap_invert, None).opacity(0.5)),
+            )
+            .opacity(0.6)
+        } else {
+            self.toggle_row("tinv-sw", "Invert tap zones", "Swap Prev and Next click directions in both modes.", prefs.reader_tap_invert, |p, v| p.reader_tap_invert = v)
+        };
+        let tap_sml_row = if tap_zones_off {
+            row(
+                "Smaller tap zones",
+                "Turn on tap zones above to adjust zone sizes.",
+                div().child(ui::toggle_switch("tsml-sw", prefs.reader_tap_smaller, None).opacity(0.5)),
+            )
+            .opacity(0.6)
+        } else {
+            self.toggle_row("tsml-sw", "Smaller tap zones", "Shrink outer turn/scroll edges and enlarge the center Menu area.", prefs.reader_tap_smaller, |p, v| p.reader_tap_smaller = v)
+        };
+        let tap_overlay_row = if tap_zones_off {
+            row(
+                "Show tap zones overlay",
+                "Turn on tap zones above to preview click zones.",
+                div().child(ui::toggle_switch("tover-sw", prefs.reader_show_tap_zones, None).opacity(0.5)),
+            )
+            .opacity(0.6)
+        } else {
+            self.toggle_row("tover-sw", "Show tap zones overlay", "Show subtle guides for active click zones in the reader.", prefs.reader_show_tap_zones, |p, v| p.reader_show_tap_zones = v)
+        };
         let zoom_start = normalize_zoom_start(&prefs.reader_zoom_start);
         let zoom_start_row = row(
             "Zoom start position",
@@ -447,11 +527,17 @@ impl Settings {
         let skip_dups = self.toggle_row("skip-dups-sw", "Skip duplicate chapters", "Follow one scanlator per chapter number when moving through the series.", prefs.reader_skip_duplicates, |p, v| p.reader_skip_duplicates = v);
         let preserve_pos = self.toggle_row("preserve-pos-sw", "Preserve position on read", "Keep saved page progress when reopening chapters already marked read.", prefs.preserve_position_on_read, |p, v| p.preserve_position_on_read = v);
         let always_tr_row = self.toggle_row("alw-tr-sw", "Always show chapter transition", "Show chapter transition cards with adjacent page previews.", prefs.reader_always_transition, |p, v| p.reader_always_transition = v);
-        let force_hseek_row = self.toggle_row("hseek-sw", "Force horizontal seekbar", "Keep the page scrubber horizontal along the bottom in vertical mode.", prefs.reader_force_horizontal_seekbar, |p, v| p.reader_force_horizontal_seekbar = v);
+        let force_hseek_row = self.toggle_row(
+            "hseek-sw",
+            "Force horizontal seekbar",
+            "Active in Vertical mode or Reader style D. Keep the page scrubber horizontal along the bottom.",
+            prefs.reader_force_horizontal_seekbar,
+            |p, v| p.reader_force_horizontal_seekbar = v,
+        );
         let hidden_btns = prefs.reader_hidden_buttons.clone();
         let bottom_btns_row = row(
             "Reader bottom buttons",
-            "Toggle optional toolbar controls. Navigation, chapters, and layout stay pinned.",
+            "Toggle optional toolbar controls. Navigation, chapters, and layout stay pinned. Auto-scroll only appears in Vertical mode.",
             div()
                 .flex()
                 .flex_wrap()
@@ -459,16 +545,19 @@ impl Settings {
                 .gap(u(6.))
                 .children([("bookmark", "Bookmark"), ("auto_scroll", "Auto-scroll"), ("zoom", "Zoom"), ("ocr", "OCR")].into_iter().map(|(k, lbl)| {
                     let shown = !hidden_btns.iter().any(|b| b == k);
+                    let dim_as = k == "auto_scroll" && paged_mode;
                     let store = self.store.clone();
-                    ui::filter_chip_compact(SharedString::from(format!("rbtn-{k}")), lbl, shown).on_click(move |_, _, cx| {
-                        store.update(cx, |s, cx| s.edit_prefs(cx, |p| {
-                            if let Some(pos) = p.reader_hidden_buttons.iter().position(|b| b == k) {
-                                p.reader_hidden_buttons.remove(pos);
-                            } else {
-                                p.reader_hidden_buttons.push(k.into());
-                            }
-                        }));
-                    })
+                    ui::filter_chip_compact(SharedString::from(format!("rbtn-{k}")), lbl, shown)
+                        .when(dim_as, |b| b.opacity(0.45))
+                        .on_click(move |_, _, cx| {
+                            store.update(cx, |s, cx| s.edit_prefs(cx, |p| {
+                                if let Some(pos) = p.reader_hidden_buttons.iter().position(|b| b == k) {
+                                    p.reader_hidden_buttons.remove(pos);
+                                } else {
+                                    p.reader_hidden_buttons.push(k.into());
+                                }
+                            }));
+                        })
                 }))
                 .when(!hidden_btns.is_empty(), |d| {
                     let store = self.store.clone();
@@ -551,7 +640,7 @@ impl Settings {
             Some(self.tracked_row(schema::ids::RDR_SKIP_DUPS, skip_dups)),
             Some(self.tracked_row(schema::ids::RDR_PRESERVE_POS, preserve_pos)),
             Some(self.tracked_row(schema::ids::RDR_ALWAYS_TRANS, always_tr_row)),
-            (!paged_mode).then_some(self.tracked_row(schema::ids::RDR_FORCE_HSEEK, force_hseek_row)),
+            show_force_hseek.then_some(self.tracked_row(schema::ids::RDR_FORCE_HSEEK, force_hseek_row)),
             Some(self.tracked_row(schema::ids::RDR_BOTTOM_BTNS, bottom_btns_row)),
             Some(self.tracked_row(schema::ids::RDR_HUD, reader_hud)),
             Some(self.tracked_row(schema::ids::RDR_FULLSCREEN, fullscreen)),

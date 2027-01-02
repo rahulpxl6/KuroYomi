@@ -54,8 +54,12 @@ impl Reader {
 
 
     pub(super) fn save_layout_pref(&self, cx: &mut Context<Self>, global: impl FnOnce(&mut crate::store::Prefs), local: impl FnOnce(&mut ReaderPrefs)) {
+        if self.store.read(cx).prefs().incognito {
+            return;
+        }
         if self.per_series {
-            if self.store.read(cx).prefs().incognito {
+            let url = self.manga["url"].as_str().unwrap_or_default();
+            if self.store.read(cx).get(&self.source.id, url).is_none_or(|s| !s.in_library) {
                 return;
             }
             let (source, manga, chapters) = (self.source.clone(), self.manga.clone(), self.chapters.clone());
@@ -73,12 +77,61 @@ impl Reader {
         }
     }
 
-    pub(super) fn toggle_per_series(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn reload_global_layout_prefs(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
+        let p = self.store.read(cx).prefs().clone();
+        self.rtl = p.right_to_left;
+        self.double_page = p.double_page;
+        self.page_layout = p.reader_page_layout;
+        self.rotate_wide = p.reader_rotate_wide;
+        self.shift_pages = p.shift_pages;
+        self.page_gap = p.page_gap;
+        self.bg_mode = p.reader_bg;
+        self.scale_mode = p.reader_scale;
+        self.column_w = p.reader_column_w;
+        self.crop_borders = p.reader_crop_borders;
+        self.split_wide = p.reader_split_wide;
+        self.side_padding = p.reader_side_padding;
+        self.warm_strength = p.reader_warm_strength;
+        self.auto_bg_page = usize::MAX;
+        self.split_step = false;
+        self.panel_boxes.clear();
+        self.panel_idx = 0;
+        let next_mode = if p.vertical_reader { Mode::Vertical } else { Mode::Paged };
+        if self.mode != next_mode {
+            self.mode = next_mode;
+            self.sizes.clear();
+            self.pan = point(0., 0.);
+            if self.mode == Mode::Vertical {
+                self.strip.reset(strip_len(&self.segments));
+            }
+        }
+        self.trigger_refit(window, cx);
+    }
+
+    pub(super) fn toggle_per_series(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let on = !self.per_series;
         self.per_series = on;
         if self.store.read(cx).prefs().incognito {
-            self.notice = Some("Per-series layout applies to this session in Incognito.".into());
+            self.notice = Some(
+                if on {
+                    "Per-series layout applies to this session in Incognito."
+                } else {
+                    "Switched back to global layout for this session."
+                }
+                .into(),
+            );
+            if !on {
+                self.reload_global_layout_prefs(Some(window), cx);
+            }
             self.show_chrome(Duration::from_secs(2), cx);
+            cx.notify();
+            return;
+        }
+        let series_url = self.manga["url"].as_str().unwrap_or_default();
+        let in_library = self.store.read(cx).get(&self.source.id, series_url).is_some_and(|s| s.in_library);
+        if on && !in_library {
+            self.notice = Some("Per-series layout applies to this session (add to Library to save).".into());
+            self.show_chrome(Duration::from_secs(3), cx);
             cx.notify();
             return;
         }
@@ -108,14 +161,19 @@ impl Reader {
         } else {
             zoom.map(|z| ReaderPrefs { zoom: Some(z), ..ReaderPrefs::default() })
         };
-        self.store.update(cx, |store, cx| {
-            store.update(&source.id, &source.name, &manga, cx, |s| {
-                if s.chapters.is_empty() {
-                    s.chapters = chapters;
-                }
-                s.reader = snapshot;
+        if in_library {
+            self.store.update(cx, |store, cx| {
+                store.update(&source.id, &source.name, &manga, cx, |s| {
+                    if s.chapters.is_empty() {
+                        s.chapters = chapters;
+                    }
+                    s.reader = snapshot;
+                });
             });
-        });
+        }
+        if !on {
+            self.reload_global_layout_prefs(Some(window), cx);
+        }
         cx.notify();
     }
 
@@ -149,8 +207,13 @@ impl Reader {
 
     pub(super) fn set_tint(&mut self, tint: &str, window: &mut Window, cx: &mut Context<Self>) {
         let old = self.store.read(cx).prefs().reader_tint.clone();
-        let val = tint.to_string();
-        self.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_tint = val));
+        if !self.store.read(cx).prefs().incognito {
+            let val = tint.to_string();
+            self.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_tint = val));
+        } else {
+            self.notice = Some("Color filter changes aren't saved in Incognito.".into());
+            self.show_chrome(Duration::from_secs(2), cx);
+        }
         if images::Filter::from_pref(&old) != images::Filter::from_pref(tint) && !self.pages.is_empty() {
             self.release_all(Some(window), cx);
             self.inflight.clear();
@@ -456,13 +519,21 @@ impl Reader {
             // Local source reads archives/folders directly; downloaded chapters read from disk.
             let (result, pw_arc): (Result<Value, String>, Option<PathBuf>) = if source.id == crate::local::SOURCE_ID {
                 let path = PathBuf::from(chapter["url"].as_str().unwrap_or_default());
-                let pages = cx.background_executor().spawn(async move {
-                    crate::local::page_files(&path)
-                        .into_iter()
-                        .map(|entry| json!({ "local_archive": path.to_string_lossy().to_string(), "entry": entry }))
-                        .collect::<Vec<_>>()
-                }).await;
-                (Ok(Value::Array(pages)), None)
+                let path_err = path.clone();
+                let res = cx
+                    .background_executor()
+                    .spawn(async move {
+                        crate::local::page_files_checked(&path).map(|list| {
+                            Value::Array(
+                                list.into_iter()
+                                    .map(|entry| json!({ "local_archive": path.to_string_lossy().to_string(), "entry": entry }))
+                                    .collect(),
+                            )
+                        })
+                    })
+                    .await;
+                let arc = res.as_ref().err().and_then(|e| crate::downloads::is_password_error(e).then_some(path_err));
+                (res, arc)
             } else {
                 let local = {
                     let (src, chapter) = (source.for_chapter(&chapter), chapter.clone());
@@ -497,6 +568,9 @@ impl Reader {
                     }
                     this.pw_pending_save = None;
                     this.pw_for_next = false;
+                    this.pw_target_chapter = index;
+                    this.pw_target_page = start.min(this.pages.len().saturating_sub(1));
+                    this.pw_needs_focus = true;
                     this.pw_archive = Some(arc);
                     this.pw_error = e.clone();
                 } else if result.is_ok() {
@@ -599,6 +673,9 @@ impl Reader {
     pub(super) fn prev_chapter(&mut self, cx: &mut Context<Self>) {
         if let Some(i) = self.adjacent(self.chapter, false, cx) {
             self.open_chapter(i, 0, cx);
+        } else {
+            self.notice = Some("You're on the first chapter".into());
+            self.show_chrome(Duration::from_secs(2), cx);
         }
     }
 
@@ -640,40 +717,45 @@ impl Reader {
     }
 
     pub(super) fn submit_archive_password(&mut self, cx: &mut Context<Self>) {
-        let Some(arc) = self.pw_archive.take() else { return };
+        let Some(arc) = self.pw_archive.clone() else { return };
         let pw = self.pw_input.read(cx).text.clone();
+        if pw.trim().is_empty() {
+            self.pw_error = "Enter a password to unlock this archive.".into();
+            self.pw_needs_focus = true;
+            cx.notify();
+            return;
+        }
+        self.pw_archive = None;
         let remember = self.pw_remember;
         let for_next = self.pw_for_next;
+        let target_page = self.pw_target_page;
+        let target_chapter = self.pw_target_chapter;
         self.pw_for_next = false;
         self.pw_error.clear();
         self.pw_input.update(cx, |t, cx| t.clear(cx));
         crate::downloads::set_archive_password(&arc, &pw);
-        let target_ch = if for_next {
+        let save_ch = if for_next {
             self.segments
                 .last()
                 .and_then(|last| self.adjacent(last.chapter, true, cx))
-                .unwrap_or(self.chapter)
+                .unwrap_or(target_chapter)
         } else {
-            self.chapter
+            target_chapter
         };
         // Only persist the password after decryption actually succeeds so typos are never saved (and never in Incognito).
-        if remember && !pw.is_empty() && !self.store.read(cx).prefs().incognito {
-            self.pw_pending_save = Some((target_ch, arc, pw));
+        if remember && !self.store.read(cx).prefs().incognito {
+            self.pw_pending_save = Some((save_ch, arc, pw));
         } else {
             self.pw_pending_save = None;
-            if pw.is_empty() {
-                self.forget_archive_password(&arc, cx);
-            }
         }
         if for_next {
             self.next_failed = None;
             self.next_empty = false;
             self.append_next_chapter(cx);
-        } else if self.pages.is_empty() {
-            let ch = self.chapter;
-            self.open_chapter(ch, self.page, cx);
+        } else if self.pages.is_empty() || target_chapter != self.chapter {
+            self.open_chapter(target_chapter, target_page, cx);
         } else {
-            let p = self.page;
+            let p = target_page.min(self.pages.len() - 1);
             self.failed.clear();
             self.retried.clear();
             self.retry_page(p, cx);
@@ -714,6 +796,8 @@ impl Reader {
             return self.open_chapter(i, 0, cx);
         }
         self.status = "You're on the latest chapter".into();
+        self.notice = Some("You're on the latest chapter".into());
+        self.show_chrome(Duration::from_secs(2), cx);
         cx.notify();
     }
 
@@ -735,13 +819,21 @@ impl Reader {
         cx.spawn(async move |this, cx| {
             let (result, pw_arc): (Result<Value, String>, Option<PathBuf>) = if source.id == crate::local::SOURCE_ID {
                 let path = PathBuf::from(chapter["url"].as_str().unwrap_or_default());
-                let pages = cx.background_executor().spawn(async move {
-                    crate::local::page_files(&path)
-                        .into_iter()
-                        .map(|entry| json!({ "local_archive": path.to_string_lossy().to_string(), "entry": entry }))
-                        .collect::<Vec<_>>()
-                }).await;
-                (Ok(Value::Array(pages)), None)
+                let path_err = path.clone();
+                let res = cx
+                    .background_executor()
+                    .spawn(async move {
+                        crate::local::page_files_checked(&path).map(|list| {
+                            Value::Array(
+                                list.into_iter()
+                                    .map(|entry| json!({ "local_archive": path.to_string_lossy().to_string(), "entry": entry }))
+                                    .collect(),
+                            )
+                        })
+                    })
+                    .await;
+                let arc = res.as_ref().err().and_then(|e| crate::downloads::is_password_error(e).then_some(path_err));
+                (res, arc)
             } else {
                 let local = {
                     let (src, chapter) = (source.for_chapter(&chapter), chapter.clone());
@@ -795,6 +887,9 @@ impl Reader {
                             }
                             this.pw_pending_save = None;
                             this.pw_for_next = true;
+                            this.pw_target_chapter = next_idx;
+                            this.pw_target_page = 0;
+                            this.pw_needs_focus = true;
                             this.pw_archive = Some(arc);
                             this.pw_error = e.clone();
                         }
@@ -824,11 +919,26 @@ impl Reader {
     }
 
     pub(super) fn set_page_gap(&mut self, gap: u32, cx: &mut Context<Self>) {
-        if self.page_gap == gap {
+        let cm_reset = self.mode == Mode::Paged
+            && self.effective_double_page()
+            && self.store.read(cx).prefs().reader_center_margin > 0;
+        if self.page_gap == gap && !cm_reset {
             return;
         }
         self.page_gap = gap;
-        self.save_layout_pref(cx, |p| p.page_gap = gap, |r| r.page_gap = Some(gap));
+        self.save_layout_pref(
+            cx,
+            |p| {
+                p.page_gap = gap;
+                if cm_reset {
+                    p.reader_center_margin = 0;
+                }
+            },
+            |r| r.page_gap = Some(gap),
+        );
+        if cm_reset {
+            self.notice = Some("Center margin cleared — using Page spacing.".into());
+        }
         if self.mode == Mode::Vertical {
             self.strip.remeasure();
         }
@@ -880,28 +990,37 @@ impl Reader {
         self.strip_gen += 1;
         self.next_loading = false;
         self.next_failed = None;
+        self.next_empty = false;
         self.split_step = false;
         self.panel_idx = 0;
         self.panel_boxes.clear();
+        self.sizes.clear();
         self.auto_bg_page = usize::MAX;
+        self.pan = point(0., 0.);
         if self.panel_mode && self.mode == Mode::Vertical {
             self.zoom = self.own_zoom.unwrap_or(1.);
-            self.pan = point(0., 0.);
         }
         self.ocr_selecting = false;
         self.ocr_drag = None;
         self.ocr_crop = None;
+        let skip_dups = self.store.read(cx).prefs().reader_skip_duplicates;
         if self.mode == Mode::Paged && !self.pages.is_empty() {
             let seg = self.segment(self.page);
             let local_page = self.page.saturating_sub(seg.start);
             self.warmed.clear();
             self.warming.clear();
+            self.failed.clear();
+            self.fetched.clear();
+            self.retried.clear();
+            self.loading.clear();
+            self.stale.clear();
             self.pages = self.pages.drain(seg.start..seg.start + seg.len).collect();
             self.segments = vec![Segment { chapter: seg.chapter, start: 0, len: self.pages.len() }];
             if seg.chapter != self.chapter {
                 self.reset_ocr(cx);
+                self.chapter = seg.chapter;
+                self.duplicates = skipped_releases(&self.chapters, self.chapter, skip_dups);
             }
-            self.chapter = seg.chapter;
             self.page = local_page;
         }
         let vertical = self.mode == Mode::Vertical;
@@ -921,6 +1040,9 @@ impl Reader {
             self.strip.scroll_to(ListOffset { item_ix: self.strip_pos(self.page), offset_in_item: px(0.) });
         }
         self.sync(Some(window), cx);
+        if self.panel_mode && !self.pages.is_empty() && self.mode == Mode::Paged {
+            self.ensure_panels_for(self.page, cx);
+        }
         cx.notify();
     }
 
@@ -1132,7 +1254,20 @@ fn filter_chapter_indices(chapters: &[Value], query: &str) -> Vec<usize> {
     chapters
         .iter()
         .enumerate()
-        .filter(|(_, ch)| query.is_empty() || ch["name"].as_str().unwrap_or("").to_lowercase().contains(query))
+        .filter(|(_, ch)| {
+            if query.is_empty() {
+                return true;
+            }
+            let name = ch["name"].as_str().unwrap_or("");
+            let scan = ch["scanlator"].as_str().unwrap_or("");
+            let num = ch["chapter_number"]
+                .as_f64()
+                .map(|n| format!("{n}"))
+                .unwrap_or_default();
+            name.to_lowercase().contains(query)
+                || scan.to_lowercase().contains(query)
+                || num.contains(query)
+        })
         .map(|(i, _)| i)
         .collect()
 }
@@ -1145,14 +1280,16 @@ mod tests {
     #[test]
     fn filter_chapter_indices_matches_case_insensitively_and_handles_missing_names() {
         let chapters = vec![
-            json!({ "name": "Prologue" }),
-            json!({ "name": "Chapter 12: Café" }),
+            json!({ "name": "Prologue", "scanlator": "AlphaTeam", "chapter_number": 0.0 }),
+            json!({ "name": "Chapter 12: Café", "scanlator": "BetaScans", "chapter_number": 12.5 }),
             json!({}),
-            json!({ "name": "Chapter 13" }),
+            json!({ "name": "Chapter 13", "scanlator": "Gamma", "chapter_number": 13.0 }),
         ];
         assert_eq!(filter_chapter_indices(&chapters, ""), vec![0, 1, 2, 3]);
         assert_eq!(filter_chapter_indices(&chapters, "café"), vec![1]);
         assert_eq!(filter_chapter_indices(&chapters, "chapter"), vec![1, 3]);
+        assert_eq!(filter_chapter_indices(&chapters, "betascans"), vec![1]);
+        assert_eq!(filter_chapter_indices(&chapters, "12.5"), vec![1]);
         assert!(filter_chapter_indices(&chapters, "epilogue").is_empty());
     }
 

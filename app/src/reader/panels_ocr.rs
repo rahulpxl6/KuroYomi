@@ -9,7 +9,21 @@ use gpui::{App, Bounds, Context, Pixels, point, px};
 use std::time::{Duration, Instant};
 
 impl Reader {
+    pub(super) fn can_panel_mode(&self, cx: &App) -> bool {
+        self.mode == Mode::Paged
+            && !self.showing_pair_ro(cx)
+            && !self.crop_borders
+            && !self.split_wide
+            && !self.rotate_wide
+    }
+
     pub(super) fn toggle_panel_mode(&mut self, cx: &mut Context<Self>) {
+        if !self.panel_mode && !self.can_panel_mode(cx) {
+            self.notice = Some("Guided panels require a single uncropped, unsplit, unrotated page.".into());
+            self.show_chrome(Duration::from_secs(3), cx);
+            cx.notify();
+            return;
+        }
         self.panel_mode = !self.panel_mode;
         self.panel_idx = 0;
         self.ocr_selecting = false;
@@ -26,6 +40,9 @@ impl Reader {
     }
 
     pub(super) fn ensure_panels_for(&mut self, page_ix: usize, cx: &mut Context<Self>) {
+        if !self.can_panel_mode(cx) {
+            return;
+        }
         if self.panel_boxes.contains_key(&page_ix) {
             if self.panel_mode && self.page == page_ix {
                 self.apply_active_panel_frame(cx);
@@ -115,6 +132,7 @@ impl Reader {
         self.ocr_err.clear();
         self.ocr_warning.clear();
         self.ocr_used_lang.clear();
+        self.ocr_page_label.clear();
         self.ocr_selecting = false;
         self.ocr_drag = None;
         self.ocr_crop = None;
@@ -157,6 +175,11 @@ impl Reader {
 
     pub(super) fn run_ocr(&mut self, cx: &mut Context<Self>) {
         self.cancel_ocr();
+        // Collapse conflicting floating menus when opening OCR drawer.
+        if matches!(self.menu, Some(Menu::Layout | Menu::Keys | Menu::More | Menu::Chapters)) {
+            self.menu = None;
+            self.layout_bounds.set(None);
+        }
         let ocr_gen = self.ocr_gen;
         let cancel_flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         self.ocr_cancel = Some(cancel_flag.clone());
@@ -166,17 +189,24 @@ impl Reader {
         self.ocr_drag = None;
         self.ocr_err.clear();
         self.ocr_warning.clear();
-        self.ocr_text.clear();
-        self.ocr_input.update(cx, |i, cx| i.set_text("", cx));
+        self.ocr_used_lang.clear();
+        let page_ix = self.page;
+        let seg = self.segment(page_ix);
+        let local_no = page_ix.saturating_sub(seg.start) + 1;
+        self.ocr_page_label = if self.showing_pair_ro(cx) {
+            format!("p. {local_no} (spread)")
+        } else {
+            format!("p. {local_no}")
+        };
         // Ping AnkiConnect off the OCR critical path.
         self.refresh_anki_async(cx);
-        let page_ix = self.page;
         let Some(page) = self.pages.get(page_ix).cloned() else {
             self.ocr_loading = false;
             self.ocr_cancel = None;
             self.ocr_err = "Page not loaded yet.".into();
             return cx.notify();
         };
+        let is_crop = self.ocr_crop.is_some();
         let cache_key = page.to_string();
         let source = self.source.for_chapter(&page);
         let prefs = self.store.read(cx).prefs();
@@ -240,7 +270,13 @@ impl Reader {
                         this.ocr_used_lang = out.used_lang;
                         this.ocr_warning = out.warning.unwrap_or_default();
                         if out.text.is_empty() {
-                            this.ocr_err = "No text detected in this selection.".into();
+                            this.ocr_text.clear();
+                            this.ocr_input.update(cx, |i, cx| i.set_text("", cx));
+                            this.ocr_err = if is_crop {
+                                "No text detected in this selection.".into()
+                            } else {
+                                "No text detected on this page.".into()
+                            };
                         } else {
                             this.ocr_input.update(cx, |i, cx| i.set_text(out.text.clone(), cx));
                             this.ocr_text = out.text;

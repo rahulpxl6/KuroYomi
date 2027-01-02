@@ -3792,7 +3792,7 @@ impl Settings {
             "reader_filmstrip_default",
             "ds-ov-filmstrip",
             "Open Reader page strip by default",
-            "Show the quick page strip when opening a chapter (applies to newly opened chapters).",
+            "Show the quick page strip when opening a chapter in Reader styles C & D (applies to newly opened chapters).",
             spec.overrides.reader_filmstrip_default,
             def_ov.reader_filmstrip_default,
             |s, v| s.overrides.reader_filmstrip_default = v,

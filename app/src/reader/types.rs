@@ -56,6 +56,27 @@ pub(super) fn bg_from_pref(pref: &str, auto_bg: Option<u32>) -> u32 {
     }
 }
 
+/// Converts warm tint percent (`0` = default `28%`, else `10..=60%`) to an 8-bit overlay alpha (`0..=255`).
+pub(super) fn warm_tint_alpha(warm_strength: u32) -> u32 {
+    let pct = if warm_strength == 0 { 28 } else { warm_strength.clamp(10, 60) };
+    ((pct as f32 / 100.) * 255.).round().clamp(0., 255.) as u32
+}
+
+/// Returns `(show_jisho, show_naver, show_mdbg)` for the OCR language (shows all three when auto/unknown/English).
+pub(super) fn ocr_dicts_for_lang(used_lang: &str, pref_lang: &str) -> (bool, bool, bool) {
+    let code = if !used_lang.is_empty() { used_lang } else { pref_lang };
+    let low = code.to_ascii_lowercase();
+    if low.starts_with("ja") {
+        (true, false, false)
+    } else if low.starts_with("ko") {
+        (false, true, false)
+    } else if low.starts_with("zh") {
+        (false, false, true)
+    } else {
+        (true, true, true)
+    }
+}
+
 pub(super) fn fit_with_scale((w, h): (u32, u32), viewport: Size<Pixels>, scale: &str) -> f32 {
     let (vw, vh) = (f32::from(viewport.width), f32::from(viewport.height));
     match scale {
@@ -1002,6 +1023,26 @@ mod tests {
         let webtoon = serde_json::json!({ "genre": ["Webtoon"] });
         assert!(!super::is_webtoon_with_override(&webtoon, Some("Comedy")));
         assert!(super::is_webtoon_with_override(&webtoon, Some("   ")));
+    }
+
+    #[test]
+    fn warm_tint_alpha_scales_percent_and_clamps() {
+        assert_eq!(super::warm_tint_alpha(0), 71); // default 28% of 255
+        assert_eq!(super::warm_tint_alpha(10), 26); // 10%
+        assert_eq!(super::warm_tint_alpha(5), 26); // clamped to 10%
+        assert_eq!(super::warm_tint_alpha(60), 153); // 60%
+        assert_eq!(super::warm_tint_alpha(95), 153); // clamped to 60%
+    }
+
+    #[test]
+    fn ocr_dicts_for_lang_filters_known_cjk_and_falls_back_to_all() {
+        assert_eq!(super::ocr_dicts_for_lang("ja-JP", ""), (true, false, false));
+        assert_eq!(super::ocr_dicts_for_lang("", "ja"), (true, false, false));
+        assert_eq!(super::ocr_dicts_for_lang("ko", "ja"), (false, true, false));
+        assert_eq!(super::ocr_dicts_for_lang("zh-Hans", ""), (false, false, true));
+        assert_eq!(super::ocr_dicts_for_lang("", "zh-Hant"), (false, false, true));
+        assert_eq!(super::ocr_dicts_for_lang("", ""), (true, true, true));
+        assert_eq!(super::ocr_dicts_for_lang("en-US", ""), (true, true, true));
     }
 }
 

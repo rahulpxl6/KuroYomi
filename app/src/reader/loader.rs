@@ -375,16 +375,11 @@ impl Reader {
                 let local_arc = page["local_archive"].as_str().map(|p| (PathBuf::from(p), page["entry"].as_str().unwrap_or_default().to_string()));
                 let cached = cx.background_executor().spawn(async move {
                     if let Some((archive, entry)) = local_arc {
-                        match crate::local::read_page_bytes(&archive, &entry) {
-                            Ok(bytes) => Ok(Some(bytes)),
-                            Err(e) if crate::downloads::is_password_error(&e) => Err(e),
-                            Err(_) => Ok(None),
-                        }
+                        crate::local::read_page_bytes(&archive, &entry).map(Some)
+                    } else if let Some(file) = local_file {
+                        crate::fs_util::read_file_capped(&file, page_cache::MAX_PAGE_BYTES, "local page").map(Some)
                     } else {
-                        Ok(match local_file {
-                            Some(file) => crate::fs_util::read_file_capped(&file, page_cache::MAX_PAGE_BYTES, "local page").ok(),
-                            None => if incognito { page_cache::get_incognito(&k) } else { page_cache::get(&k) },
-                        })
+                        Ok(if incognito { page_cache::get_incognito(&k) } else { page_cache::get(&k) })
                     }
                 }).await?;
                 let bytes = match cached {
@@ -507,6 +502,9 @@ impl Reader {
                                     this.forget_archive_password(&arc, cx);
                                 }
                                 this.pw_for_next = false;
+                                this.pw_target_chapter = chapter_idx;
+                                this.pw_target_page = cur_i;
+                                this.pw_needs_focus = true;
                                 this.pw_archive = Some(arc);
                             }
                             this.pw_pending_save = None;
@@ -860,15 +858,18 @@ pub(super) async fn load_raw_bytes(
     let k = cache_key.clone();
     let local_file = page["local"].as_str().map(PathBuf::from);
     let local_arc = page["local_archive"].as_str().map(|p| (PathBuf::from(p), page["entry"].as_str().unwrap_or_default().to_string()));
+    if let Some((archive, entry)) = local_arc {
+        return cx.background_executor().spawn(async move {
+            crate::local::read_page_bytes(&archive, &entry)
+        }).await;
+    }
+    if let Some(file) = local_file {
+        return cx.background_executor().spawn(async move {
+            crate::fs_util::read_file_capped(&file, page_cache::MAX_PAGE_BYTES, "local page")
+        }).await;
+    }
     let cached = cx.background_executor().spawn(async move {
-        if let Some((archive, entry)) = local_arc {
-            crate::local::read_page_bytes(&archive, &entry).ok()
-        } else {
-            match local_file {
-                Some(file) => crate::fs_util::read_file_capped(&file, page_cache::MAX_PAGE_BYTES, "local page").ok(),
-                None => if incognito { page_cache::get_incognito(&k) } else { page_cache::get(&k) },
-            }
-        }
+        if incognito { page_cache::get_incognito(&k) } else { page_cache::get(&k) }
     }).await;
     if let Some(bytes) = cached {
         return Ok(bytes);

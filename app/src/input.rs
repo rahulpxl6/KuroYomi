@@ -770,6 +770,11 @@ impl TextInput {
         self.focus.is_focused(window)
     }
 
+    pub fn selected_text(&self) -> Option<String> {
+        let (a, b) = self.selection()?;
+        Some(self.text[a..b].to_string())
+    }
+
     pub fn is_composing(&self) -> bool {
         valid_range(&self.text, &self.marked_range).is_some()
     }

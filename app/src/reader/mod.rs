@@ -29,7 +29,9 @@ use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::AtomicU8;
+use std::sync::atomic::{AtomicBool, AtomicU8};
+
+pub(in crate::reader) static OCR_DOCK_LEFT: AtomicBool = AtomicBool::new(true);
 use std::time::{Duration, Instant};
 
 pub struct Reader {
@@ -84,12 +86,15 @@ pub struct Reader {
     pub(in crate::reader) ocr_err: String,
     pub(in crate::reader) ocr_warning: String,
     pub(in crate::reader) ocr_used_lang: String,
+    pub(in crate::reader) ocr_page_label: String,
     pub(in crate::reader) ocr_anki: Option<u64>,
     pub(in crate::reader) ocr_anki_checked_at: Option<Instant>,
     pub(in crate::reader) ocr_selecting: bool,
     pub(in crate::reader) ocr_drag: Option<(Point<Pixels>, Point<Pixels>)>,
     pub(in crate::reader) ocr_crop: Option<[f32; 4]>,
     pub(in crate::reader) ocr_input: Entity<TextInput>,
+    pub(in crate::reader) ocr_panel_scroll: gpui::ScrollHandle,
+    pub(in crate::reader) more_scroll: gpui::ScrollHandle,
     pub(in crate::reader) layout_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     pub(in crate::reader) ocr_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     pub(in crate::reader) top_bar_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
@@ -135,6 +140,9 @@ pub struct Reader {
     pub(in crate::reader) dl_budget: usize,
     pub(in crate::reader) pw_archive: Option<std::path::PathBuf>,
     pub(in crate::reader) pw_pending_save: Option<(usize, std::path::PathBuf, String)>,
+    pub(in crate::reader) pw_target_chapter: usize,
+    pub(in crate::reader) pw_target_page: usize,
+    pub(in crate::reader) pw_needs_focus: bool,
     pub(in crate::reader) pw_for_next: bool,
     pub(in crate::reader) pw_error: String,
     pub(in crate::reader) pw_remember: bool,
@@ -359,17 +367,20 @@ impl Reader {
             ocr_loading: false,
             ocr_gen: 0,
             ocr_cancel: None,
-            ocr_dock_left: true,
+            ocr_dock_left: OCR_DOCK_LEFT.load(std::sync::atomic::Ordering::Relaxed),
             ocr_text: String::new(),
             ocr_err: String::new(),
             ocr_warning: String::new(),
             ocr_used_lang: String::new(),
+            ocr_page_label: String::new(),
             ocr_anki: None,
             ocr_anki_checked_at: None,
             ocr_selecting: false,
             ocr_drag: None,
             ocr_crop: None,
             ocr_input,
+            ocr_panel_scroll: gpui::ScrollHandle::new(),
+            more_scroll: gpui::ScrollHandle::new(),
             layout_bounds: Rc::default(),
             ocr_bounds: Rc::default(),
             top_bar_bounds: Rc::default(),
@@ -412,6 +423,9 @@ impl Reader {
             dl_budget: 229,
             pw_archive: None,
             pw_pending_save: None,
+            pw_target_chapter: index,
+            pw_target_page: 0,
+            pw_needs_focus: false,
             pw_for_next: false,
             pw_error: String::new(),
             pw_remember: !prefs.incognito,

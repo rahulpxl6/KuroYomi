@@ -1489,6 +1489,12 @@ fn has_images(dir: &Path) -> bool {
 
 /// Returns ordered page identifiers (entry names for archives, filenames for folders).
 pub fn page_files(chapter_path: &Path) -> Vec<String> {
+    page_files_checked(chapter_path).unwrap_or_default()
+}
+
+/// Lists page image entries inside a Local CBZ/ZIP or chapter folder, surfacing archive/IO errors
+/// (including encrypted-header errors) instead of silently collapsing to an empty list.
+pub fn page_files_checked(chapter_path: &Path) -> Result<Vec<String>, String> {
     let lp = long_path(chapter_path);
     if lp.is_file() && is_archive(chapter_path) {
         let mut names = with_cached_zip(chapter_path, |zip| {
@@ -1509,14 +1515,11 @@ pub fn page_files(chapter_path: &Path) -> Vec<String> {
                 crate::chapter_num::natural_cmp_filename(&an, &bn).then_with(|| a.cmp(b))
             });
             Ok(dedup_case_insensitive(out, |n| n.replace('\\', "/")))
-        })
-        .unwrap_or_default();
+        })?;
         names.shrink_to_fit();
-        names
+        Ok(names)
     } else if lp.is_dir() {
-        let Ok(entries) = std::fs::read_dir(&lp) else {
-            return vec![];
-        };
+        let entries = std::fs::read_dir(&lp).map_err(|e| format!("{}: {e}", chapter_path.display()))?;
         let mut names: Vec<String> = entries
             .flatten()
             .filter_map(|e| {
@@ -1529,9 +1532,9 @@ pub fn page_files(chapter_path: &Path) -> Vec<String> {
             })
             .collect();
         names.sort_by(|a, b| crate::chapter_num::natural_cmp_filename(a, b).then_with(|| a.cmp(b)));
-        dedup_case_insensitive(names, |n| n.clone())
+        Ok(dedup_case_insensitive(names, |n| n.clone()))
     } else {
-        vec![]
+        Err(format!("Chapter file not found: {}", chapter_path.display()))
     }
 }
 

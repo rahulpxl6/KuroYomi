@@ -396,7 +396,7 @@ pub struct Prefs {
     pub reader_side_padding: u32,
     #[serde(default)]
     pub reader_disable_vertical_zoom: bool,
-    /// Warm tint overlay alpha (0 = default 28, else 10..60).
+    /// Warm tint overlay strength in percent (0 = default 28%, else 10..=60).
     #[serde(default)]
     pub reader_warm_strength: u32,
     #[serde(default)]

@@ -158,7 +158,10 @@ impl Reader {
                                 .justify_center()
                                 .map(|d| match pic {
                                     Some(p) => d.child(picture_element(&p, f32::from(crate::u(46.)), this.scale)),
-                                    None => d.child(div().font_family(crate::fonts::mono()).text_size(crate::u(10.)).text_color(rgb(theme::faint())).child("…")),
+                                    None => {
+                                        let exhausted = this.adj_retry_after.get(&idx).is_some_and(|(_, tries)| *tries >= 3);
+                                        d.child(div().font_family(crate::fonts::mono()).text_size(crate::u(10.)).text_color(rgb(theme::faint())).child(if exhausted { "—" } else { "…" }))
+                                    }
                                 }),
                         )
                         .child(
@@ -179,7 +182,11 @@ impl Reader {
                 let label: SharedString = if self.next_loading {
                     "Loading next chapter…".into()
                 } else if next.is_some() {
-                    "Load next chapter".into()
+                    if self.store.read(cx).prefs().reader_always_transition {
+                        "Next chapter".into()
+                    } else {
+                        "Load next chapter".into()
+                    }
                 } else {
                     "You're on the latest chapter".into()
                 };
@@ -303,9 +310,7 @@ impl Reader {
                             0 | 100.. => 0u8,
                             b => (((100 - b.clamp(35, 99)) as f32 / 100.) * 255.).round().clamp(0., 255.) as u8,
                         };
-                        let warm_alpha = (prefs.reader_tint == "warm").then(|| {
-                            if self.warm_strength == 0 { 28u32 } else { self.warm_strength }.clamp(10, 80)
-                        });
+                        let warm_alpha = (prefs.reader_tint == "warm").then(|| warm_tint_alpha(self.warm_strength));
                         picture_element_tinted(&picture, col, self.scale, warm_alpha, dim_alpha).into_any_element()
                     }
                     None => {
@@ -424,6 +429,10 @@ impl Render for Reader {
         let dpi_changed = (new_scale - self.scale).abs() > 0.01;
         self.viewport = new_vp;
         self.scale = new_scale;
+        if self.pw_needs_focus && self.pw_archive.is_some() {
+            self.pw_needs_focus = false;
+            self.pw_input.update(cx, |t, cx| t.focus(window, cx));
+        }
         if self.menu != Some(Menu::Layout) {
             self.layout_bounds.set(None);
         }
@@ -561,7 +570,7 @@ impl Render for Reader {
                     last_on_screen = last_on_screen.max(last_ix);
                 }
             }
-            if top + 3 >= len && !self.store.read(cx).prefs().reader_always_transition {
+            if (len > 4 || self.page > 0) && top + 3 >= len && !self.store.read(cx).prefs().reader_always_transition {
                 self.append_next_chapter(cx);
             }
             if top != self.page {
@@ -598,9 +607,7 @@ impl Render for Reader {
                             0 | 100.. => 0u8,
                             b => (((100 - b.clamp(35, 99)) as f32 / 100.) * 255.).round().clamp(0., 255.) as u8,
                         };
-                        let warm_p = (tint_p == "warm").then(|| {
-                            if self.warm_strength == 0 { 28u32 } else { self.warm_strength }.clamp(10, 80)
-                        });
+                        let warm_p = (tint_p == "warm").then(|| warm_tint_alpha(self.warm_strength));
                         let swap = self.rtl ^ invert_double;
                         let (left_pic, right_pic) = if swap { (b, a) } else { (a, b) };
                         let base_gap = if center_margin > 0 { center_margin as f32 } else { self.page_gap as f32 };
@@ -637,9 +644,7 @@ impl Render for Reader {
                             0 | 100.. => 0u8,
                             b => (((100 - b.clamp(35, 99)) as f32 / 100.) * 255.).round().clamp(0., 255.) as u8,
                         };
-                        let warm_p = (tint_p == "warm").then(|| {
-                            if self.warm_strength == 0 { 28u32 } else { self.warm_strength }.clamp(10, 80)
-                        });
+                        let warm_p = (tint_p == "warm").then(|| warm_tint_alpha(self.warm_strength));
                         let (w, h) = picture_size(&picture);
                         let width = fit_with_scale((w, h), self.viewport, &self.scale_mode) * self.zoom;
                         self.pan.x = clamp_pan(self.pan.x, width, f32::from(self.viewport.width));
@@ -658,7 +663,7 @@ impl Render for Reader {
                                 d.child(
                                     div()
                                         .absolute()
-                                        .bottom(crate::u(120.))
+                                        .bottom(crate::u(if self.chrome { 136. } else { 32. }))
                                         .px(crate::u(12.))
                                         .py(crate::u(6.))
                                         .rounded(crate::u(crate::design::resolved().radii.badge))
@@ -682,6 +687,7 @@ impl Render for Reader {
                         let failed = self.failed.contains(&page);
                         let slot = self.inflight.contains(&page).then(|| self.loading.get(&page).cloned()).flatten();
                         let ch = self.chapter;
+                        let prev_ch = self.adjacent(ch, false, cx);
                         let next_ch = self.adjacent(ch, true, cx);
                         let show_spinner = if len == 0 { self.chapter_loading } else { !failed };
                         let text_col = if len == 0 && self.chapter_error {
@@ -702,14 +708,22 @@ impl Render for Reader {
                             .when(len > 0 && failed, |d| {
                                 d.child(pill("retry", "Retry", false).on_click(cx.listener(move |this, _, _, cx| this.retry_page(page, cx))))
                             })
-                            .when(len == 0 && !self.chapter_loading && !self.chapters.is_empty(), |d| {
+                            .when(len == 0 && !self.chapter_loading, |d| {
                                 d.child(
                                     div()
                                         .flex()
                                         .flex_wrap()
                                         .justify_center()
                                         .gap(crate::u(8.))
-                                        .child(pill("retry-ch", "Retry", false).on_click(cx.listener(move |this, _, _, cx| this.open_chapter(ch, 0, cx))))
+                                        .when(self.chapters.is_empty() || next_ch.is_none(), |row| {
+                                            row.child(pill("empty-back", "Back", false).on_click(cx.listener(|_, _, _, cx| cx.emit(ReaderEvent::Close))))
+                                        })
+                                        .when_some(prev_ch, |row, pi| {
+                                            row.child(pill("empty-prev-ch", "Previous chapter", false).on_click(cx.listener(move |this, _, _, cx| this.open_chapter(pi, usize::MAX, cx))))
+                                        })
+                                        .when(!self.chapters.is_empty(), |row| {
+                                            row.child(pill("retry-ch", "Retry", false).on_click(cx.listener(move |this, _, _, cx| this.open_chapter(ch, 0, cx))))
+                                        })
                                         .when_some(next_ch, |row, ni| {
                                             row.child(pill("skip-ch", "Next chapter", false).on_click(cx.listener(move |this, _, _, cx| this.open_chapter(ni, 0, cx))))
                                         }),
@@ -721,6 +735,7 @@ impl Render for Reader {
             }
             Mode::Vertical if len == 0 => {
                 let ch = self.chapter;
+                let prev_ch = self.adjacent(ch, false, cx);
                 let next_ch = self.adjacent(ch, true, cx);
                 let text_col = if self.chapter_error { theme::danger_text() } else { theme::muted() };
                 div()
@@ -733,14 +748,22 @@ impl Render for Reader {
                     .px(crate::u(24.))
                     .text_color(rgb(text_col))
                     .child(if self.chapter_loading { spinner(0, None) } else { div().child(self.status.clone()).into_any_element() })
-                    .when(!self.chapter_loading && !self.chapters.is_empty(), |d| {
+                    .when(!self.chapter_loading, |d| {
                         d.child(
                             div()
                                 .flex()
                                 .flex_wrap()
                                 .justify_center()
                                 .gap(crate::u(8.))
-                                .child(pill("retry-ch", "Retry", false).on_click(cx.listener(move |this, _, _, cx| this.open_chapter(ch, 0, cx))))
+                                .when(self.chapters.is_empty() || next_ch.is_none(), |row| {
+                                    row.child(pill("empty-back", "Back", false).on_click(cx.listener(|_, _, _, cx| cx.emit(ReaderEvent::Close))))
+                                })
+                                .when_some(prev_ch, |row, pi| {
+                                    row.child(pill("empty-prev-ch", "Previous chapter", false).on_click(cx.listener(move |this, _, _, cx| this.open_chapter(pi, usize::MAX, cx))))
+                                })
+                                .when(!self.chapters.is_empty(), |row| {
+                                    row.child(pill("retry-ch", "Retry", false).on_click(cx.listener(move |this, _, _, cx| this.open_chapter(ch, 0, cx))))
+                                })
                                 .when_some(next_ch, |row, ni| {
                                     row.child(pill("skip-ch", "Next chapter", false).on_click(cx.listener(move |this, _, _, cx| this.open_chapter(ni, 0, cx))))
                                 }),
@@ -998,6 +1021,10 @@ impl Render for Reader {
                             if this.ocr_selecting || this.should_suppress_click() {
                                 return;
                             }
+                            if this.menu.is_some() {
+                                this.toggle_chrome(cx);
+                                return;
+                            }
                             match (this.mode, action) {
                                 (_, TapAction::Menu) => this.toggle_chrome(cx),
                                 (Mode::Paged, TapAction::Prev) => this.go(-1, window, cx),
@@ -1065,6 +1092,7 @@ impl Render for Reader {
                                 .gap(crate::u(10.))
                                 .cursor_pointer()
                                 .hover(move |s| {
+                                    let s = s.bg(rgb(theme::hover()));
                                     if !pt_solid {
                                         s.border_color(theme::rim_strong())
                                     } else {
@@ -1087,7 +1115,10 @@ impl Render for Reader {
                                 .justify_center()
                                 .map(|d| match pic {
                                     Some(p) => d.child(picture_element(&p, f32::from(crate::u(34.)), self.scale)),
-                                    None => d.child(div().font_family(crate::fonts::mono()).text_size(crate::u(9.)).text_color(rgb(theme::faint())).child("…")),
+                                    None => {
+                                        let exhausted = self.adj_retry_after.get(&ti).is_some_and(|(_, tries)| *tries >= 3);
+                                        d.child(div().font_family(crate::fonts::mono()).text_size(crate::u(9.)).text_color(rgb(theme::faint())).child(if exhausted { "—" } else { "…" }))
+                                    }
                                 }),
                         )
                         .child(
@@ -1111,22 +1142,26 @@ impl Render for Reader {
         let is_incognito = self.store.read(cx).prefs().incognito;
         if is_incognito && !show_top_bar && !show_floating_back {
             root = root.child(
-                div()
-                    .absolute()
-                    .top(crate::u(18.))
-                    .right(crate::u(24.))
-                    .flex()
-                    .items_center()
-                    .gap(crate::u(7.))
-                    .px(crate::u(10.))
-                    .py(crate::u(5.))
-                    .rounded(crate::u(if is_var_d { r_re.radii.ctrl } else { r_re.radii.btn }))
-                    .bg(rgb(theme::wash()))
-                    .text_size(crate::u(12.))
-                    .font_weight(gpui::FontWeight::MEDIUM)
-                    .text_color(rgb(theme::text()))
-                    .child(crate::sidebar::spy(true, 1., rgb(theme::accent_text()), 16.))
-                    .child("Incognito"),
+                crate::ui::apply_overlay_rim_stateful(
+                    div()
+                        .id("reader-incognito-float")
+                        .absolute()
+                        .top(crate::u(18.))
+                        .right(crate::u(24.))
+                        .flex()
+                        .items_center()
+                        .gap(crate::u(6.))
+                        .px(crate::u(10.))
+                        .py(crate::u(5.))
+                        .rounded(crate::u(r_re.radii.ctrl))
+                        .bg(rgb(theme::wash()))
+                        .text_size(crate::u(12.))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(rgb(theme::accent_text()))
+                        .child(crate::sidebar::spy(true, 1., rgb(theme::accent_text()), 14.))
+                        .child("Incognito"),
+                    &r_re,
+                ),
             );
         }
         let build_hud_pill = |bottom_px: f32, left_px: f32, max_w: gpui::Pixels, clock: &str, panel_note: &str, pct: usize| {
@@ -1166,14 +1201,23 @@ impl Render for Reader {
             0.
         };
         let hud_pct = (hud_frac * 100.).round() as usize;
-        let hud_panel_note = if self.panel_mode && self.mode == Mode::Paged {
-            self.panel_boxes
-                .get(&self.page)
-                .filter(|b| b.len() > 1)
-                .map(|b| format!(" • PANEL {}/{}", self.panel_idx.min(b.len() - 1) + 1, b.len()))
-                .unwrap_or_else(|| " • PANEL".into())
-        } else {
-            String::new()
+        let hud_panel_note = {
+            let mut extra = String::new();
+            if self.panel_mode && self.mode == Mode::Paged {
+                extra.push_str(
+                    &self
+                        .panel_boxes
+                        .get(&self.page)
+                        .filter(|b| b.len() > 1)
+                        .map(|b| format!(" • PANEL {}/{}", self.panel_idx.min(b.len() - 1) + 1, b.len()))
+                        .unwrap_or_else(|| " • PANEL".into()),
+                );
+            }
+            if self.auto_scrolling && self.mode == Mode::Vertical {
+                let paused = self.menu.is_some() || self.scrubbing || self.chrome_hover || self.ocr_open;
+                extra.push_str(if paused { " • PAUSED" } else { " • AUTO" });
+            }
+            extra
         };
         if !self.chrome && !self.scrubbing && self.menu.is_none() {
             self.top_bar_bounds.set(None);
@@ -1208,7 +1252,11 @@ impl Render for Reader {
             return self.attach_ocr_overlays(root, cx);
         }
         let paged = self.mode == Mode::Paged;
-        let slider = !matches!(self.menu, Some(Menu::Chapters));
+        let slider = match self.menu {
+            None => true,
+            Some(Menu::Chapters) => false,
+            Some(_) => self.vertical_seekbar(cx),
+        };
         let show_scrubber = len > 1 || (self.mode == Mode::Vertical && len == 1 && self.ratio(0) * self.column_width() * self.zoom > f32::from(self.viewport.height) * 1.05);
         if !(show_scrubber && slider) {
             self.scrubber_bounds.set(None);
@@ -1235,8 +1283,7 @@ impl Render for Reader {
             let t = self.store.read(cx).display_title(&self.source.id, url, raw_t);
             if t.is_empty() { chapter.to_string() } else { format!("{t} · {chapter}") }
         });
-        let compact_bar = f32::from(self.viewport.width) < f32::from(crate::u(800.));
-        let bar_h_extra = ((self.bar_height.get() / crate::zoom().max(0.5)) - 44.).max(0.);
+        let compact_bar = f32::from(self.viewport.width) < f32::from(crate::u(960.));
         let root = match self.menu {
             Some(Menu::Chapters) => root.child(self.chapter_list(cx)),
             Some(Menu::Layout) => root.child(self.layout_panel(show_rail, cx)),
@@ -1250,20 +1297,21 @@ impl Render for Reader {
                 let show_as = !paged && !prefs_m.reader_hidden_buttons.iter().any(|b| b == "auto_scroll");
                 let show_zm = !prefs_m.reader_hidden_buttons.iter().any(|b| b == "zoom");
                 let show_ocr = !prefs_m.reader_hidden_buttons.iter().any(|b| b == "ocr");
-                let more_bottom = (if re_var == crate::design::Variant::B { 96. } else { 84. }) + bar_h_extra;
+                let more_bottom = self.menu_bottom_offset(cx);
+                let more_gutter = crate::ui::dynamic_scroll_gutter(f32::from(self.more_scroll.max_offset().y));
                 let more_panel = crate::ui::apply_overlay_rim_stateful(
                     div()
                         .id("reader-more-menu")
                         .occlude()
                         .relative()
                         .w(crate::u(240.))
-                        .p(crate::u(10.))
+                        .max_h(self.viewport.height * 0.65)
                         .rounded(crate::u(r_m.radii.card))
                         .bg(rgb(theme::surface()))
                         .shadow_lg()
+                        .overflow_hidden()
                         .flex()
                         .flex_col()
-                        .gap(crate::u(6.))
                         .child(
                             canvas(
                                 move |b, _, _| { lb.set(Some(b)); },
@@ -1276,99 +1324,119 @@ impl Render for Reader {
                         ),
                     &r_m,
                 )
-                    .when(show_bm, |d| {
-                        d.child(
-                            crate::ui::action_button_compact(
-                                "more-bookmark",
-                                if bookmarked { "Remove bookmark" } else { "Bookmark chapter" },
-                                if bookmarked { crate::ui::ButtonTone::Primary } else { crate::ui::ButtonTone::Secondary },
-                            )
-                            .w_full()
-                            .justify_start()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.toggle_bookmark_chapter(cx);
-                            })),
-                        )
-                    })
-                    .when(show_as, |d| {
-                        d.child(
-                            crate::ui::action_button_compact(
-                                "more-autoscroll",
-                                if self.auto_scrolling { "Pause auto-scroll" } else { "Auto-scroll" },
-                                if self.auto_scrolling { crate::ui::ButtonTone::Primary } else { crate::ui::ButtonTone::Secondary },
-                            )
-                            .w_full()
-                            .justify_start()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.toggle_auto_scroll(cx);
-                            })),
-                        )
-                    })
-                    .when(show_zm, |d| {
-                        d.child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(crate::u(4.))
-                                .child(
-                                    crate::ui::action_button_compact("more-zoom-out", "-", crate::ui::ButtonTone::Secondary)
-                                        .when(zoom_locked || self.zoom <= min_z, |b| b.opacity(0.35))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            cx.stop_propagation();
-                                            this.set_zoom(this.zoom - ZOOM_STEP, cx);
-                                        })),
+                .child(
+                    div()
+                        .id("reader-more-scroll")
+                        .track_scroll(&self.more_scroll)
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .pl(crate::u(10.))
+                        .pr(crate::u(10. + more_gutter))
+                        .py(crate::u(10.))
+                        .flex()
+                        .flex_col()
+                        .gap(crate::u(6.))
+                        .when(show_bm, |d| {
+                            d.child(
+                                crate::ui::action_button_compact(
+                                    "more-bookmark",
+                                    if bookmarked { "Remove bookmark" } else { "Bookmark chapter" },
+                                    if bookmarked { crate::ui::ButtonTone::Primary } else { crate::ui::ButtonTone::Secondary },
                                 )
-                                .child(
-                                    crate::ui::action_button_compact("more-zoom-reset", format!("{:.0}%", self.zoom * 100.), crate::ui::ButtonTone::Secondary)
-                                        .flex_1()
-                                        .justify_center()
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            cx.stop_propagation();
-                                            this.reset_zoom(cx);
-                                        })),
-                                )
-                                .child(
-                                    crate::ui::action_button_compact("more-zoom-in", "+", crate::ui::ButtonTone::Secondary)
-                                        .when(zoom_locked || self.zoom >= max_z, |b| b.opacity(0.35))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            cx.stop_propagation();
-                                            this.set_zoom(this.zoom + ZOOM_STEP, cx);
-                                        })),
-                                ),
-                        )
-                    })
-                    .when(show_ocr, |d| {
-                        d.child(
-                            crate::ui::action_button_compact(
-                                "more-ocr",
-                                if self.ocr_open { "Close OCR" } else { "OCR & dictionary" },
-                                if self.ocr_open { crate::ui::ButtonTone::Primary } else { crate::ui::ButtonTone::Secondary },
+                                .w_full()
+                                .justify_start()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.toggle_bookmark_chapter(cx);
+                                })),
                             )
-                            .w_full()
-                            .justify_start()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.menu = None;
-                                this.layout_bounds.set(None);
-                                if this.ocr_open {
-                                    this.close_ocr_drawer(cx);
-                                } else {
-                                    this.run_ocr(cx);
-                                }
-                            })),
-                        )
-                    })
-                    .child(
-                        crate::ui::action_button_compact("more-keys", "Shortcuts (?)", crate::ui::ButtonTone::Ghost)
-                            .w_full()
-                            .justify_start()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.toggle_menu(Menu::Keys, cx);
-                            })),
-                    );
+                        })
+                        .when(show_as, |d| {
+                            d.child(
+                                crate::ui::action_button_compact(
+                                    "more-autoscroll",
+                                    if self.auto_scrolling { "Pause auto-scroll" } else { "Auto-scroll" },
+                                    if self.auto_scrolling { crate::ui::ButtonTone::Primary } else { crate::ui::ButtonTone::Secondary },
+                                )
+                                .w_full()
+                                .justify_start()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.menu = None;
+                                    this.layout_bounds.set(None);
+                                    this.toggle_auto_scroll(cx);
+                                })),
+                            )
+                        })
+                        .when(show_zm, |d| {
+                            let z_out_off = zoom_locked || self.zoom <= min_z;
+                            let z_in_off = zoom_locked || self.zoom >= max_z;
+                            d.child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(crate::u(4.))
+                                    .child(
+                                        crate::ui::action_button_compact("more-zoom-out", "−", crate::ui::ButtonTone::Secondary)
+                                            .when(z_out_off, |b| b.opacity(0.35).cursor_default())
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                cx.stop_propagation();
+                                                this.set_zoom(this.zoom - ZOOM_STEP, cx);
+                                            })),
+                                    )
+                                    .child(
+                                        crate::ui::action_button_compact("more-zoom-reset", format!("{:.0}%", self.zoom * 100.), crate::ui::ButtonTone::Secondary)
+                                            .flex_1()
+                                            .justify_center()
+                                            .when(zoom_locked, |b| b.opacity(0.35).cursor_default())
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                cx.stop_propagation();
+                                                this.reset_zoom(cx);
+                                            })),
+                                    )
+                                    .child(
+                                        crate::ui::action_button_compact("more-zoom-in", "+", crate::ui::ButtonTone::Secondary)
+                                            .when(z_in_off, |b| b.opacity(0.35).cursor_default())
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                cx.stop_propagation();
+                                                this.set_zoom(this.zoom + ZOOM_STEP, cx);
+                                            })),
+                                    ),
+                            )
+                        })
+                        .when(show_ocr, |d| {
+                            d.child(
+                                crate::ui::action_button_compact(
+                                    "more-ocr",
+                                    if self.ocr_open { "Close OCR" } else { "OCR & dictionary" },
+                                    if self.ocr_open { crate::ui::ButtonTone::Primary } else { crate::ui::ButtonTone::Secondary },
+                                )
+                                .w_full()
+                                .justify_start()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.menu = None;
+                                    this.layout_bounds.set(None);
+                                    if this.ocr_open {
+                                        this.close_ocr_drawer(cx);
+                                    } else {
+                                        this.run_ocr(cx);
+                                    }
+                                })),
+                            )
+                        })
+                        .child(
+                            crate::ui::action_button_compact("more-keys", "Shortcuts (?)", crate::ui::ButtonTone::Ghost)
+                                .w_full()
+                                .justify_start()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.toggle_menu(Menu::Keys, cx);
+                                })),
+                        ),
+                )
+                .child(crate::scrollbar("reader-more-bar", self.more_scroll.clone()));
                 root.child(
                     div()
                         .absolute()
@@ -1400,15 +1468,7 @@ impl Render for Reader {
         }
         let hud_open_max_w = if is_var_d && show_hud && seg.len > 0 {
             let vw = f32::from(window.viewport_size().width);
-            let bar_r = self.bar_right.get();
-            let avail = if bar_r > 0. {
-                vw - bar_r - f32::from(crate::u(28.))
-            } else if vw >= f32::from(crate::u(1100.)) {
-                f32::from(crate::u(320.))
-            } else {
-                0.
-            };
-            (avail >= f32::from(crate::u(240.))).then(|| px(avail.min(f32::from(crate::u(420.)))))
+            (vw >= f32::from(crate::u(1100.))).then(|| px((vw * 0.25).min(f32::from(crate::u(340.))).max(f32::from(crate::u(220.)))))
         } else {
             None
         };
@@ -1421,7 +1481,7 @@ impl Render for Reader {
         } else {
             String::new()
         };
-        let docked_bottom = re_var == crate::design::Variant::B && !vertical_seek;
+        let docked_bottom = self.docked_bottom_bar(cx);
         let bar_bottom = if docked_bottom { 44. } else { 24. };
         let button = |id: &'static str, on: bool| choice(id, on).h(crate::u(36.)).px(crate::u(12.));
         let divider = || div().w(px(1.)).h(crate::u(20.)).mx(crate::u(3.)).bg(rgb(theme::line()));
@@ -1527,6 +1587,16 @@ impl Render for Reader {
         });
         let root = root.when(show_top_bar, |r| {
             let bar_bg = rgb(theme::bg());
+            let top_series = {
+                let url = self.manga["url"].as_str().unwrap_or("");
+                let raw_t = self.manga["title"].as_str().unwrap_or("");
+                self.store.read(cx).display_title(&self.source.id, url, raw_t)
+            };
+            let top_title = if top_series.is_empty() {
+                top_chapter.to_string()
+            } else {
+                format!("{top_series} · {top_chapter}")
+            };
             let meta = if top_position.is_empty() {
                 top_clock.clone()
             } else if top_clock.is_empty() {
@@ -1583,7 +1653,7 @@ impl Render for Reader {
                             .items_center()
                             .justify_center()
                             .gap(crate::u(10.))
-                            .child(div().min_w_0().truncate().text_size(crate::u(12.5)).font_weight(gpui::FontWeight::MEDIUM).text_color(rgb(theme::text())).child(top_chapter))
+                            .child(div().min_w_0().truncate().text_size(crate::u(12.5)).font_weight(gpui::FontWeight::MEDIUM).text_color(rgb(theme::text())).child(top_title))
                             .when(!meta.is_empty(), |d| {
                                 d.child(div().flex_none().font_family(crate::fonts::mono()).text_size(crate::u(12.)).text_color(rgb(theme::muted())).child(meta))
                             }),
@@ -1593,23 +1663,34 @@ impl Render for Reader {
                             .flex_none()
                             .flex()
                             .items_center()
-                            .gap(crate::u(8.))
+                            .gap(crate::u(6.))
                             .when(is_incognito, |d| {
                                 d.child(
                                     div()
                                         .flex()
                                         .items_center()
-                                        .gap(crate::u(5.))
+                                        .gap(crate::u(6.))
                                         .px(crate::u(8.))
                                         .py(crate::u(3.))
-                                        .rounded(crate::u(r_re.radii.badge))
+                                        .rounded(crate::u(r_re.radii.ctrl))
                                         .bg(rgb(theme::wash()))
-                                        .text_size(crate::u(11.))
+                                        .text_size(crate::u(12.))
+                                        .font_weight(gpui::FontWeight::MEDIUM)
                                         .text_color(rgb(theme::accent_text()))
-                                        .child(crate::sidebar::spy(true, 1., rgb(theme::accent_text()), 13.))
+                                        .child(crate::sidebar::spy(true, 1., rgb(theme::accent_text()), 14.))
                                         .child("Incognito"),
                                 )
                             })
+                            .child(
+                                crate::ui::action_button_compact("reader-top-bookmark", "", crate::ui::ButtonTone::Secondary)
+                                    .px(crate::u(7.))
+                                    .tooltip(move |_, cx| cx.new(|_| crate::Tip(if bookmarked { "Remove bookmark (M)" } else { "Bookmark chapter (M)" }.into())).into())
+                                    .child(gpui::svg().path("icons/bookmark.svg").flex_none().size(crate::u(13.)).text_color(rgb(if bookmarked { theme::accent() } else { theme::muted() })))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.toggle_bookmark_chapter(cx);
+                                    })),
+                            )
                             .child(
                                 crate::ui::action_button_compact(
                                     "reader-top-layout",
@@ -1630,20 +1711,26 @@ impl Render for Reader {
             })
             .children(self.notice.clone().map(|n| {
                 let measured_bar_h = (self.bar_height.get() / crate::zoom().max(0.5)).max(44.);
-                let notice_bottom = bar_bottom + measured_bar_h + 8. + if hud_fits_with_chrome { 30. } else { 0. };
+                let scrub_extra: f32 = if show_scrubber && slider && self.has_horizontal_pill_scrubber(cx) { 44. } else { 0. };
+                let notice_bottom = bar_bottom + measured_bar_h + 8. + scrub_extra.max(if hud_fits_with_chrome { 30. } else { 0. });
                 let notice_left = if is_var_d { 16. } else { 28. };
-                div()
-                    .absolute()
-                    .bottom(crate::u(notice_bottom))
-                    .left(crate::u(notice_left))
-                    .max_w(crate::u(320.))
-                    .px_2()
-                    .py_1()
-                    .rounded(crate::u(crate::design::resolved().radii.badge))
-                    .bg(rgb(theme::surface()))
-                    .text_size(crate::u(12.))
-                    .text_color(rgb(theme::muted()))
-                    .child(n)
+                crate::ui::apply_overlay_rim_stateful(
+                    div()
+                        .id("reader-notice")
+                        .absolute()
+                        .bottom(crate::u(notice_bottom))
+                        .left(crate::u(notice_left))
+                        .max_w(crate::u(340.))
+                        .px(crate::u(10.))
+                        .py(crate::u(5.))
+                        .rounded(crate::u(r_re.radii.badge))
+                        .bg(theme::with_alpha(theme::surface(), 0xF0))
+                        .shadow_md()
+                        .text_size(crate::u(12.))
+                        .text_color(rgb(theme::body()))
+                        .child(n),
+                    &r_re,
+                )
             }))
             .when(keys_fit && !compact_bar, |d| {
                 let r_keys = crate::design::resolved();
@@ -1718,7 +1805,7 @@ impl Render for Reader {
                         .child(
                             button("prev-ch", false)
                                 .child(crate::ui::chevron_icon(13., theme::text(), crate::ui::ChevronDir::Left))
-                                .when(!has_prev, |d| d.opacity(0.35))
+                                .when(!has_prev, |d| d.opacity(0.35).cursor_default())
                                 .tooltip(|_, cx| cx.new(|_| crate::Tip("Previous chapter".into())).into())
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     cx.stop_propagation();
@@ -1730,6 +1817,7 @@ impl Render for Reader {
                             button("chapters", on)
                                 .gap(crate::u(8.))
                                 .when(!on, |d| d.text_color(rgb(theme::text())).font_weight(gpui::FontWeight::MEDIUM))
+                                .tooltip(|_, cx| cx.new(|_| crate::Tip("Chapters".into())).into())
                                 .child(div().max_w(crate::u(180.)).truncate().child(chapter))
                                 .child(
                                     gpui::svg()
@@ -1753,7 +1841,7 @@ impl Render for Reader {
                         .child(
                             button("next-ch", false)
                                 .child(crate::ui::chevron_icon(13., theme::text(), crate::ui::ChevronDir::Right))
-                                .when(!has_next, |d| d.opacity(0.35))
+                                .when(!has_next, |d| d.opacity(0.35).cursor_default())
                                 .tooltip(|_, cx| cx.new(|_| crate::Tip("Next chapter".into())).into())
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     cx.stop_propagation();
@@ -1775,7 +1863,8 @@ impl Render for Reader {
                         .when(!compact_bar && !paged && !self.store.read(cx).prefs().reader_hidden_buttons.iter().any(|b| b == "auto_scroll"), |d| {
                             d.child(
                                 button("auto-scroll", scrolling)
-                                    .child(if scrolling { "Pause" } else { "Auto" })
+                                    .tooltip(move |_, cx| cx.new(|_| crate::Tip(if scrolling { "Pause auto-scroll (A)" } else { "Auto-scroll (A)" }.into())).into())
+                                    .child(if scrolling { "Pause" } else { "Auto-scroll" })
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         cx.stop_propagation();
                                         this.toggle_auto_scroll(cx)
@@ -1794,21 +1883,29 @@ impl Render for Reader {
                                     .child(
                                         button("zoom-out", false)
                                             .child(crate::ui::minus_icon(11., theme::body()))
-                                            .when(zoom_locked || self.zoom <= min_z, |d| d.opacity(0.3))
-                                            .tooltip(|_, cx| cx.new(|_| crate::Tip("Zoom out (-)".into())).into())
+                                            .when(zoom_locked || self.zoom <= min_z, |d| d.opacity(0.3).cursor_default())
+                                            .tooltip(|_, cx| cx.new(|_| crate::Tip("Zoom out (−)".into())).into())
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 cx.stop_propagation();
                                                 this.set_zoom(this.zoom - ZOOM_STEP, cx)
                                             })),
                                     )
-                                    .child(button("zoom-reset", false).min_w(crate::u(56.)).justify_center().when(zoom_locked, |d| d.opacity(0.3)).child(format!("{:.0}%", self.zoom * 100.)).on_click(cx.listener(|this, _, _, cx| {
-                                        cx.stop_propagation();
-                                        this.reset_zoom(cx)
-                                    })))
+                                    .child(
+                                        button("zoom-reset", false)
+                                            .min_w(crate::u(56.))
+                                            .justify_center()
+                                            .when(zoom_locked, |d| d.opacity(0.3).cursor_default())
+                                            .tooltip(|_, cx| cx.new(|_| crate::Tip("Reset zoom (0)".into())).into())
+                                            .child(format!("{:.0}%", self.zoom * 100.))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                cx.stop_propagation();
+                                                this.reset_zoom(cx)
+                                            })),
+                                    )
                                     .child(
                                         button("zoom-in", false)
                                             .child(crate::ui::plus_icon(11., theme::body()))
-                                            .when(zoom_locked || self.zoom >= max_z, |d| d.opacity(0.3))
+                                            .when(zoom_locked || self.zoom >= max_z, |d| d.opacity(0.3).cursor_default())
                                             .tooltip(|_, cx| cx.new(|_| crate::Tip("Zoom in (+)".into())).into())
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 cx.stop_propagation();
@@ -1851,6 +1948,7 @@ impl Render for Reader {
                                         let on = self.menu == Some(Menu::Layout);
                                         button("layout", on)
                                             .gap(crate::u(8.))
+                                            .tooltip(|_, cx| cx.new(|_| crate::Tip("Layout & display".into())).into())
                                             .child(gpui::svg().path("icons/layout.svg").flex_none().size(crate::u(16.)).text_color(rgb(if on { theme::on(theme::accent()) } else { theme::body() })))
                                             .child("Layout")
                                             .on_click(cx.listener(|this, _, _, cx| {
@@ -1861,6 +1959,7 @@ impl Render for Reader {
                             )
                         })
                         .when(!compact_bar && !self.store.read(cx).prefs().reader_hidden_buttons.iter().any(|b| b == "ocr"), |d| {
+                            let ocr_on = self.ocr_open;
                             d.child(
                                 div()
                                     .flex_none()
@@ -1868,14 +1967,21 @@ impl Render for Reader {
                                     .items_center()
                                     .gap_1()
                                     .child(divider())
-                                    .child(button("ocr-btn", self.ocr_open).child("OCR").on_click(cx.listener(|this, _, _, cx| {
-                                        cx.stop_propagation();
-                                        if this.ocr_open {
-                                            this.close_ocr_drawer(cx);
-                                        } else {
-                                            this.run_ocr(cx);
-                                        }
-                                    }))),
+                                    .child(
+                                        button("ocr-btn", ocr_on)
+                                            .gap(crate::u(6.))
+                                            .tooltip(|_, cx| cx.new(|_| crate::Tip("OCR & dictionary (T)".into())).into())
+                                            .child(gpui::svg().path("icons/languages.svg").flex_none().size(crate::u(14.)).text_color(rgb(if ocr_on { theme::on(theme::accent()) } else { theme::body() })))
+                                            .child("OCR")
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                cx.stop_propagation();
+                                                if this.ocr_open {
+                                                    this.close_ocr_drawer(cx);
+                                                } else {
+                                                    this.run_ocr(cx);
+                                                }
+                                            })),
+                                    ),
                             )
                         })
                         .when(compact_bar, |d| {
@@ -1950,12 +2056,19 @@ impl Reader {
                 let mdbg = crate::ocr::mdbg_url(&text);
                 let anki_label = match self.ocr_anki {
                     Some(v) => format!("AnkiConnect v{v} online"),
-                    None => "Dictionary & Anki helper offline".into(),
+                    None => "AnkiConnect offline".into(),
                 };
+                let pref_ocr_lang = self.store.read(cx).prefs().ocr_lang.clone();
+                let (show_jisho, show_naver, show_mdbg) = ocr_dicts_for_lang(&self.ocr_used_lang, &pref_ocr_lang);
                 let lang_badge = if self.ocr_used_lang.is_empty() {
                     String::new()
                 } else {
                     format!(" ({})", self.ocr_used_lang)
+                };
+                let page_badge = if self.ocr_page_label.is_empty() {
+                    String::new()
+                } else {
+                    format!(" · {}", self.ocr_page_label)
                 };
                 let can_region = self.mode == Mode::Paged
                     && !self.showing_pair_ro(cx)
@@ -1965,10 +2078,11 @@ impl Reader {
                 let region_hint = if self.mode != Mode::Paged {
                     "Switch to Paged mode (V) to crop a region."
                 } else {
-                    "Region crop requires a single uncropped/unrotated page."
+                    "Region crop requires a single uncropped, unsplit, unrotated page."
                 };
                 let has_crop = self.ocr_crop.is_some();
                 let ocr_bounds = self.ocr_bounds.clone();
+                let ocr_panel_gutter = crate::ui::dynamic_scroll_gutter(f32::from(self.ocr_panel_scroll.max_offset().y));
                 let r_ocr = crate::design::resolved();
                 let show_top_clearance = (self.chrome || self.menu.is_some())
                     && matches!(r_ocr.families.reader_empty, crate::design::Variant::B | crate::design::Variant::D);
@@ -1986,9 +2100,20 @@ impl Reader {
                     div()
                         .id("ocr-panel")
                         .occlude()
+                        .relative()
                         .w(ocr_w)
+                        .max_h(self.viewport.height * 0.65)
+                        .overflow_hidden()
                         .flex()
                         .flex_col()
+                        .absolute()
+                        .top(crate::u(top_offset))
+                        .when(self.ocr_dock_left, |d| d.left(crate::u(20.)))
+                        .when(!self.ocr_dock_left, |d| d.right(crate::u(right_offset)))
+                        .rounded(crate::u(r_ocr.radii.card))
+                        .bg(theme::with_alpha(theme::surface(), 0xF2))
+                        .shadow_lg()
+                        .map(|d| crate::ui::apply_overlay_rim_stateful(d, &r_ocr))
                         .child(
                             canvas(
                                 move |b, _, _| {
@@ -2001,183 +2126,228 @@ impl Reader {
                             .left_0()
                             .size_full(),
                         )
-                        .absolute()
-                        .top(crate::u(top_offset))
-                        .when(self.ocr_dock_left, |d| d.left(crate::u(20.)))
-                        .when(!self.ocr_dock_left, |d| d.right(crate::u(right_offset)))
-                        .max_h(self.viewport.height * 0.65)
-                        .p(crate::u(14.))
-                        .rounded(crate::u(r_ocr.radii.card))
-                        .overflow_y_scroll()
-                        .bg(theme::with_alpha(theme::surface(), 0xF2))
-                        .shadow_lg()
-                        .map(|d| crate::ui::apply_overlay_rim_stateful(d, &r_ocr))
-                        .gap(crate::u(10.))
                         .child(
                             div()
+                                .relative()
+                                .flex_1()
+                                .min_h_0()
                                 .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap(crate::u(6.))
+                                .flex_col()
                                 .child(
                                     div()
+                                        .id("ocr-panel-scroll")
+                                        .track_scroll(&self.ocr_panel_scroll)
                                         .flex_1()
-                                        .min_w_0()
-                                        .truncate()
-                                        .font_family(crate::fonts::mono())
-                                        .text_size(crate::u(11.))
-                                        .text_color(rgb(theme::faint()))
-                                        .child(format!("OCR & DICTIONARY{lang_badge}")),
-                                )
-                                .child(
-                                    crate::ui::icon_button_compact(
-                                        "ocr-dock-toggle",
-                                        "icons/swap.svg",
-                                        crate::ui::ButtonTone::Ghost,
-                                        crate::ui::ControlState::Normal,
-                                    )
-                                    .tooltip({
-                                        let tip: SharedString = if self.ocr_dock_left { "Dock right" } else { "Dock left" }.into();
-                                        move |_, cx| cx.new(|_| crate::Tip(tip.clone())).into()
-                                    })
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        cx.stop_propagation();
-                                        this.ocr_dock_left = !this.ocr_dock_left;
-                                        cx.notify();
-                                    })),
-                                )
-                                .child(
-                                    div()
-                                        .id("ocr-close")
-                                        .group("ocr-close-g")
-                                        .flex_none()
-                                        .size(crate::u(24.))
-                                        .rounded(crate::u(crate::design::resolved().radii.btn))
+                                        .min_h_0()
+                                        .overflow_y_scroll()
+                                        .pl(crate::u(14.))
+                                        .pr(crate::u(14. + ocr_panel_gutter))
+                                        .pt(crate::u(14.))
+                                        .pb(crate::u(10.))
                                         .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .cursor_pointer()
-                                        .text_color(rgb(theme::muted()))
-                                        .hover(|s| s.bg(rgb(theme::hover())).text_color(rgb(theme::text())))
+                                        .flex_col()
+                                        .gap(crate::u(10.))
                                         .child(
-                                            gpui::svg()
-                                                .path("icons/close.svg")
-                                                .size(crate::u(13.))
-                                                .text_color(rgb(theme::muted()))
-                                                .group_hover("ocr-close-g", |s| s.text_color(rgb(theme::text()))),
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .justify_between()
+                                                .gap(crate::u(6.))
+                                                .child(
+                                                    div()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .truncate()
+                                                        .font_family(crate::fonts::mono())
+                                                        .text_size(crate::u(11.))
+                                                        .text_color(rgb(theme::faint()))
+                                                        .child(format!("OCR & DICTIONARY{page_badge}{lang_badge}")),
+                                                )
+                                                .child(
+                                                    crate::ui::icon_button_compact(
+                                                        "ocr-dock-toggle",
+                                                        "icons/swap.svg",
+                                                        crate::ui::ButtonTone::Ghost,
+                                                        crate::ui::ControlState::Normal,
+                                                    )
+                                                    .tooltip({
+                                                        let tip: SharedString = if self.ocr_dock_left { "Dock right" } else { "Dock left" }.into();
+                                                        move |_, cx| cx.new(|_| crate::Tip(tip.clone())).into()
+                                                    })
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        cx.stop_propagation();
+                                                        this.ocr_dock_left = !this.ocr_dock_left;
+                                                        crate::reader::OCR_DOCK_LEFT.store(this.ocr_dock_left, std::sync::atomic::Ordering::Relaxed);
+                                                        cx.notify();
+                                                    })),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .id("ocr-close")
+                                                        .group("ocr-close-g")
+                                                        .flex_none()
+                                                        .size(crate::u(24.))
+                                                        .rounded(crate::u(crate::design::resolved().radii.btn))
+                                                        .flex()
+                                                        .items_center()
+                                                        .justify_center()
+                                                        .cursor_pointer()
+                                                        .text_color(rgb(theme::muted()))
+                                                        .hover(|s| s.bg(rgb(theme::hover())).text_color(rgb(theme::text())))
+                                                        .child(
+                                                            gpui::svg()
+                                                                .path("icons/close.svg")
+                                                                .size(crate::u(13.))
+                                                                .text_color(rgb(theme::muted()))
+                                                                .group_hover("ocr-close-g", |s| s.text_color(rgb(theme::text()))),
+                                                        )
+                                                        .on_click(cx.listener(|this, _, window, cx| {
+                                                            cx.stop_propagation();
+                                                            this.close_ocr_drawer(cx);
+                                                            window.focus(&this.focus, cx);
+                                                        })),
+                                                ),
                                         )
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            cx.stop_propagation();
-                                            this.close_ocr_drawer(cx);
-                                            window.focus(&this.focus, cx);
-                                        })),
-                                ),
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .flex_wrap()
+                                                .gap(crate::u(6.))
+                                                .child(
+                                                    crate::ui::action_button_compact(
+                                                        "ocr-region",
+                                                        if self.ocr_selecting { "Drag on page…" } else { "Select region" },
+                                                        if self.ocr_selecting { crate::ui::ButtonTone::Primary } else { crate::ui::ButtonTone::Secondary },
+                                                    )
+                                                    .when(!can_region, |d| d.opacity(0.45))
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        cx.stop_propagation();
+                                                        if !can_region {
+                                                            this.ocr_err.clear();
+                                                            this.ocr_warning = region_hint.into();
+                                                            return cx.notify();
+                                                        }
+                                                        this.ocr_selecting = !this.ocr_selecting;
+                                                        this.ocr_drag = None;
+                                                        cx.notify();
+                                                    })),
+                                                )
+                                                .when(self.ocr_loading, |d| {
+                                                    d.child(
+                                                        crate::ui::action_button_compact("ocr-cancel", "Cancel", crate::ui::ButtonTone::Secondary).on_click(
+                                                            cx.listener(|this, _, _, cx| {
+                                                                cx.stop_propagation();
+                                                                this.cancel_ocr();
+                                                                if !this.ocr_text.is_empty() {
+                                                                    this.ocr_warning = "OCR canceled — showing previous result.".into();
+                                                                } else {
+                                                                    this.ocr_err = "OCR canceled.".into();
+                                                                }
+                                                                cx.notify();
+                                                            }),
+                                                        ),
+                                                    )
+                                                })
+                                                .when(!self.ocr_loading, |d| {
+                                                    d.child(
+                                                        crate::ui::action_button_compact("ocr-retry", "Retry", crate::ui::ButtonTone::Secondary).on_click(
+                                                            cx.listener(|this, _, _, cx| {
+                                                                cx.stop_propagation();
+                                                                this.run_ocr(cx);
+                                                            }),
+                                                        ),
+                                                    )
+                                                })
+                                                .when(has_crop, |d| {
+                                                    d.child(
+                                                        crate::ui::action_button_compact("ocr-clear-crop", "Full page", crate::ui::ButtonTone::Secondary).on_click(
+                                                            cx.listener(|this, _, _, cx| {
+                                                                cx.stop_propagation();
+                                                                this.ocr_crop = None;
+                                                                this.run_ocr(cx);
+                                                            }),
+                                                        ),
+                                                    )
+                                                }),
+                                        )
+                                        .when(!self.ocr_warning.is_empty(), |d| {
+                                            d.child(
+                                                div()
+                                                    .p(crate::u(8.))
+                                                    .rounded(crate::u(crate::design::resolved().radii.ctrl))
+                                                    .bg(theme::with_alpha(theme::warning(), 0x1E))
+                                                    .text_size(crate::u(11.5))
+                                                    .text_color(rgb(theme::warning()))
+                                                    .child(self.ocr_warning.clone()),
+                                            )
+                                        })
+                                        .child(
+                                            if !self.ocr_loading && self.ocr_err.is_empty() && !text.is_empty() {
+                                                self.ocr_input.clone().into_any_element()
+                                            } else {
+                                                div()
+                                                    .relative()
+                                                    .child(
+                                                        div()
+                                                            .id("ocr-text-scroll")
+                                                            .track_scroll(&self.ocr_scroll)
+                                                            .max_h(crate::u(220.))
+                                                            .overflow_y_scroll()
+                                                            .p(crate::u(8.))
+                                                            .pr(crate::u(8. + crate::ui::dynamic_scroll_gutter(f32::from(self.ocr_scroll.max_offset().y))))
+                                                            .rounded(crate::u(crate::design::resolved().radii.ctrl))
+                                                            .bg(rgb(theme::bg()))
+                                                            .text_size(crate::u(13.))
+                                                            .text_color(rgb(if self.ocr_err.is_empty() { theme::text() } else { theme::danger_text() }))
+                                                            .child(if self.ocr_loading {
+                                                                "Running OCR…".to_string()
+                                                            } else {
+                                                                self.ocr_err.clone()
+                                                            }),
+                                                    )
+                                                    .child(crate::scrollbar("reader-ocr-bar", self.ocr_scroll.clone()))
+                                                    .into_any_element()
+                                            },
+                                        )
+                                        .when(!self.ocr_loading && !text.is_empty(), |d| {
+                                            d.child(
+                                                div()
+                                                    .flex()
+                                                    .flex_wrap()
+                                                    .gap(crate::u(6.))
+                                                    .child(crate::ui::action_button_compact("ocr-copy", "Copy", crate::ui::ButtonTone::Primary).on_click(cx.listener(move |this, _, _, cx| {
+                                                        let copied = this.ocr_input.read(cx).selected_text().unwrap_or_else(|| copy_text.clone());
+                                                        cx.write_clipboard(gpui::ClipboardKind::Standard, gpui::ClipboardItem::new_string(copied));
+                                                        this.notice = Some("Copied OCR text.".into());
+                                                        this.show_chrome(Duration::from_secs(2), cx);
+                                                        cx.notify();
+                                                    })))
+                                                    .when(show_jisho, |r| {
+                                                        r.child(crate::ui::action_button_compact("ocr-jisho", "Jisho", crate::ui::ButtonTone::Secondary).on_click(move |_, _, cx| cx.open_url(&jisho)))
+                                                    })
+                                                    .when(show_naver, |r| {
+                                                        r.child(crate::ui::action_button_compact("ocr-naver", "Naver Dict", crate::ui::ButtonTone::Secondary).on_click(move |_, _, cx| cx.open_url(&naver)))
+                                                    })
+                                                    .when(show_mdbg, |r| {
+                                                        r.child(crate::ui::action_button_compact("ocr-mdbg", "MDBG", crate::ui::ButtonTone::Secondary).on_click(move |_, _, cx| cx.open_url(&mdbg)))
+                                                    }),
+                                            )
+                                        }),
+                                )
+                                .child(crate::scrollbar("reader-ocr-panel-bar", self.ocr_panel_scroll.clone())),
                         )
                         .child(
                             div()
-                                .flex()
-                                .flex_wrap()
-                                .gap(crate::u(6.))
-                                .child(
-                                    crate::ui::action_button_compact(
-                                        "ocr-region",
-                                        if self.ocr_selecting { "Drag on page…" } else { "Select region" },
-                                        if self.ocr_selecting { crate::ui::ButtonTone::Primary } else { crate::ui::ButtonTone::Secondary },
-                                    )
-                                    .when(!can_region, |d| d.opacity(0.45))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        cx.stop_propagation();
-                                        if !can_region {
-                                            this.ocr_err.clear();
-                                            this.ocr_warning = region_hint.into();
-                                            return cx.notify();
-                                        }
-                                        this.ocr_selecting = !this.ocr_selecting;
-                                        this.ocr_drag = None;
-                                        cx.notify();
-                                    })),
-                                )
-                                .when(self.ocr_loading, |d| {
-                                    d.child(
-                                        crate::ui::action_button_compact("ocr-cancel", "Cancel", crate::ui::ButtonTone::Secondary).on_click(
-                                            cx.listener(|this, _, _, cx| {
-                                                cx.stop_propagation();
-                                                this.cancel_ocr();
-                                                this.ocr_err = "OCR canceled.".into();
-                                                cx.notify();
-                                            }),
-                                        ),
-                                    )
-                                })
-                                .when(has_crop, |d| {
-                                    d.child(
-                                        crate::ui::action_button_compact("ocr-clear-crop", "Full page", crate::ui::ButtonTone::Secondary).on_click(
-                                            cx.listener(|this, _, _, cx| {
-                                                cx.stop_propagation();
-                                                this.ocr_crop = None;
-                                                this.run_ocr(cx);
-                                            }),
-                                        ),
-                                    )
-                                }),
-                        )
-                        .when(!self.ocr_warning.is_empty(), |d| {
-                            d.child(
-                                div()
-                                    .p(crate::u(8.))
-                                    .rounded(crate::u(crate::design::resolved().radii.ctrl))
-                                    .bg(theme::with_alpha(theme::warning(), 0x1E))
-                                    .text_size(crate::u(11.5))
-                                    .text_color(rgb(theme::warning()))
-                                    .child(self.ocr_warning.clone()),
-                            )
-                        })
-                        .child(
-                            if !self.ocr_loading && self.ocr_err.is_empty() && !text.is_empty() {
-                                self.ocr_input.clone().into_any_element()
-                            } else {
-                                div()
-                                    .relative()
-                                    .child(
-                                        div()
-                                            .id("ocr-text-scroll")
-                                            .track_scroll(&self.ocr_scroll)
-                                            .max_h(crate::u(220.))
-                                            .overflow_y_scroll()
-                                            .p(crate::u(8.))
-                                            .pr(crate::u(8. + crate::ui::dynamic_scroll_gutter(f32::from(self.ocr_scroll.max_offset().y))))
-                                            .rounded(crate::u(crate::design::resolved().radii.ctrl))
-                                            .bg(rgb(theme::bg()))
-                                            .text_size(crate::u(13.))
-                                            .text_color(rgb(if self.ocr_err.is_empty() { theme::text() } else { theme::danger_text() }))
-                                            .child(if self.ocr_loading {
-                                                "Running OCR…".to_string()
-                                            } else {
-                                                self.ocr_err.clone()
-                                            }),
-                                    )
-                                    .child(crate::scrollbar("reader-ocr-bar", self.ocr_scroll.clone()))
-                                    .into_any_element()
-                            },
-                        )
-                        .when(!self.ocr_loading && !text.is_empty(), |d| {
-                            d.child(
-                                div()
-                                    .flex()
-                                    .flex_wrap()
-                                    .gap(crate::u(6.))
-                                    .child(crate::ui::action_button_compact("ocr-copy", "Copy", crate::ui::ButtonTone::Primary).on_click(cx.listener(move |this, _, _, cx| {
-                                        cx.write_clipboard(gpui::ClipboardKind::Standard, gpui::ClipboardItem::new_string(copy_text.clone()));
-                                        this.notice = Some("Copied OCR text.".into());
-                                        this.show_chrome(Duration::from_secs(2), cx);
-                                        cx.notify();
-                                    })))
-                                    .child(crate::ui::action_button_compact("ocr-jisho", "Jisho", crate::ui::ButtonTone::Secondary).on_click(move |_, _, cx| cx.open_url(&jisho)))
-                                    .child(crate::ui::action_button_compact("ocr-naver", "Naver Dict", crate::ui::ButtonTone::Secondary).on_click(move |_, _, cx| cx.open_url(&naver)))
-                                    .child(crate::ui::action_button_compact("ocr-mdbg", "MDBG", crate::ui::ButtonTone::Secondary).on_click(move |_, _, cx| cx.open_url(&mdbg))),
-                            )
-                        })
-                        .child(div().font_family(crate::fonts::mono()).text_size(crate::u(10.)).text_color(rgb(theme::faint())).child(anki_label)),
+                                .flex_none()
+                                .px(crate::u(14.))
+                                .py(crate::u(8.))
+                                .border_t_1()
+                                .border_color(rgb(theme::line()))
+                                .font_family(crate::fonts::mono())
+                                .text_size(crate::u(10.))
+                                .text_color(rgb(theme::faint()))
+                                .child(anki_label),
+                        ),
                 )
             })
             .when_some(self.pw_archive.clone(), |d, arc| {
@@ -2227,6 +2397,7 @@ impl Reader {
                                                 this.pw_archive = None;
                                                 this.pw_pending_save = None;
                                                 this.pw_for_next = false;
+                                                this.pw_needs_focus = false;
                                                 this.pw_error.clear();
                                                 this.pw_input.update(cx, |t, cx| t.clear(cx));
                                                 window.focus(&this.focus, cx);
@@ -2282,6 +2453,7 @@ impl Reader {
                                                     this.pw_archive = None;
                                                     this.pw_pending_save = None;
                                                     this.pw_for_next = false;
+                                                    this.pw_needs_focus = false;
                                                     this.pw_error.clear();
                                                     this.pw_input.update(cx, |t, cx| t.clear(cx));
                                                     window.focus(&this.focus, cx);

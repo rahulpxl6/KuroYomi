@@ -282,6 +282,9 @@ impl Reader {
         if next < 0 {
             if let Some(i) = self.adjacent(self.chapter, false, cx) {
                 self.open_chapter(i, usize::MAX, cx);
+            } else {
+                self.notice = Some("You're on the first chapter".into());
+                self.show_chrome(Duration::from_secs(2), cx);
             }
         } else if next as usize >= self.pages.len() {
             self.next_chapter(cx);
@@ -349,6 +352,9 @@ impl Reader {
             if self.page == 0 {
                 if let Some(i) = self.adjacent(self.chapter, false, cx) {
                     self.open_chapter(i, usize::MAX, cx);
+                } else {
+                    self.notice = Some("You're on the first chapter".into());
+                    self.show_chrome(Duration::from_secs(2), cx);
                 }
             } else {
                 self.cancel_ocr();
@@ -499,6 +505,7 @@ impl Reader {
         if self.pw_archive.is_some() {
             self.pw_archive = None;
             self.pw_pending_save = None;
+            self.pw_needs_focus = false;
             self.pw_for_next = false;
             self.pw_error.clear();
             self.pw_input.update(cx, |t, cx| t.clear(cx));
@@ -537,6 +544,7 @@ impl Reader {
             if ev.keystroke.key == "escape" {
                 self.pw_archive = None;
                 self.pw_pending_save = None;
+                self.pw_needs_focus = false;
                 self.pw_for_next = false;
                 self.pw_error.clear();
                 self.pw_input.update(cx, |t, cx| t.clear(cx));
@@ -585,8 +593,14 @@ impl Reader {
             }
             (_, "v") if no_cmd && !ev.is_held => self.toggle_mode(window, cx),
             (_, "g") if no_cmd && !ev.is_held && (self.mode == Mode::Vertical || self.effective_double_page()) => self.cycle_page_gap(cx),
-            (_, "f") if no_cmd && !ev.is_held => window.toggle_fullscreen(),
-            (_, "f11") if !ev.is_held => window.toggle_fullscreen(),
+            (_, "f") if no_cmd && !ev.is_held => {
+                self.refit = true;
+                window.toggle_fullscreen();
+            }
+            (_, "f11") if !ev.is_held => {
+                self.refit = true;
+                window.toggle_fullscreen();
+            }
             (_, "b") if no_cmd && !ev.is_held => self.open_in_browser(cx),
             (_, "m") if no_cmd && !ev.is_held => self.toggle_bookmark_chapter(cx),
             (_, "l") if no_cmd && !ev.is_held => self.toggle_menu(Menu::Layout, cx),
@@ -647,15 +661,19 @@ impl Reader {
                 cx.notify();
             }
             (Mode::Vertical, "home") if no_cmd => {
-                if self.page != 0 {
+                let seg = self.segment(self.page);
+                let target = if self.page == seg.start { 0 } else { seg.start };
+                if self.page != target {
                     self.cancel_ocr();
                 }
                 self.reading_up = true;
-                self.strip.scroll_to_reveal_item(0);
+                self.strip.scroll_to_reveal_item(self.strip_pos(target));
                 cx.notify();
             }
             (Mode::Vertical, "end") if no_cmd && !self.pages.is_empty() => {
-                let last = self.pages.len() - 1;
+                let seg = self.segment(self.page);
+                let seg_end = seg.start + seg.len.saturating_sub(1);
+                let last = if self.page == seg_end { self.pages.len() - 1 } else { seg_end };
                 if self.page != last {
                     self.cancel_ocr();
                 }
